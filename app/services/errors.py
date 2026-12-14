@@ -1,0 +1,59 @@
+class ServiceError(Exception):
+    """An expected failure the api turns into an HTTP error with a stable code."""
+
+    status_code = 400
+    code = "BAD_REQUEST"
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.message = message
+
+
+class DeviceBlockedError(ServiceError):
+    status_code = 403
+    code = "DEVICE_BLOCKED"
+
+
+class ServiceUnavailableError(ServiceError):
+    status_code = 503
+    code = "SERVICE_UNAVAILABLE"
+
+
+class EmailDomainNotAllowedError(ServiceError):
+    status_code = 403
+    code = "EMAIL_DOMAIN_NOT_ALLOWED"
+
+
+class SignupDisabledError(ServiceError):
+    status_code = 403
+    code = "SIGNUP_DISABLED"
+
+
+class EmailTakenError(ServiceError):
+    status_code = 409
+    code = "EMAIL_ALREADY_REGISTERED"
+
+
+class PhoneTakenError(ServiceError):
+    status_code = 409
+    code = "PHONE_ALREADY_REGISTERED"
+
+
+class AccountExistsError(ServiceError):
+    status_code = 409
+    code = "ACCOUNT_ALREADY_EXISTS"
+
+
+class InvalidCredentialsError(ServiceError):
+    status_code = 401
+    code = "INVALID_CREDENTIALS"
+
+
+class AccountDisabledError(ServiceError):
+    status_code = 403
+    code = "ACCOUNT_NOT_ACTIVE"
+
+
+class InvalidRefreshTokenError(ServiceError):
+    status_code = 401
+    code = "INVALID_REFRESH_TOKEN"

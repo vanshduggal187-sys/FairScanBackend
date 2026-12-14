@@ -1,0 +1,17 @@
+# Queries used by app/database/device_repository.py
+# consumer_devices.device_fingerprint holds the random device ID the verify page
+# keeps in a first-party cookie / localStorage (not a hardware ID).
+# The blocked-device check during a scan is part of scans.verify_scan (one round trip).
+
+upsert_device:
+  description: Register a device by its random ID, or refresh platform, model, app version and last_seen_at if it is already known.
+  sql: |
+    INSERT INTO public.consumer_devices AS d
+           (device_fingerprint, platform, device_model, app_version, last_seen_at)
+    VALUES (:device_fingerprint, :platform, :device_model, :app_version, now())
+    ON CONFLICT (device_fingerprint) DO UPDATE
+       SET platform     = EXCLUDED.platform,
+           device_model = COALESCE(EXCLUDED.device_model, d.device_model),
+           app_version  = COALESCE(EXCLUDED.app_version, d.app_version),
+           last_seen_at = now()
+    RETURNING d.device_id, d.consumer_id, d.is_blocked

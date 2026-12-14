@@ -1,0 +1,14 @@
+# Queries used by app/database/connection.py (not by a repository).
+
+configure_session:
+  description: >
+    Safety limits for one pooled connection, run once when the pool opens it.
+    Supabase's pooler drops limits passed at connect time, so they are set here.
+    The server cancels a statement that runs longer than statement_timeout, and
+    closes a session left idle inside a transaction longer than
+    idle_in_transaction_timeout (the pool then replaces that connection).
+    Values are milliseconds as text; '0' turns a limit off.
+  sql: |
+    SELECT set_config('statement_timeout', :statement_timeout, false) AS statement_timeout,
+           set_config('idle_in_transaction_session_timeout', :idle_in_transaction_timeout, false)
+               AS idle_in_transaction_timeout
