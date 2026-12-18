@@ -15,6 +15,7 @@ from app.services import (
     AdminAuthService,
     AlertService,
     CodeJobService,
+    CompanyService,
     DeviceService,
     HealthService,
     ScanService,
@@ -43,6 +44,9 @@ class ServiceProvider:
 
     def code_jobs(self, request: Request) -> CodeJobService:
         return request.app.state.services.code_jobs
+
+    def companies(self, request: Request) -> CompanyService:
+        return request.app.state.services.companies
 
     def current_admin(
         self,

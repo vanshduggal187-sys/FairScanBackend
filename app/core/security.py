@@ -115,15 +115,21 @@ class RefreshTokenCodec:
 
     def session_id(self, token: str) -> UUID | None:
         """The session the token belongs to, or None when it is not a token we issued."""
-        payload, _, signature = token.rpartition(".")
-        if not hmac.compare_digest(signature.encode("utf-8"), self._signature(payload).encode("ascii")):
+        if not token.isascii():  # ours are always ASCII; other text (even a lone surrogate) is simply not ours
             return None
-        return UUID(payload.partition(".")[0])
+        payload, _, signature = token.rpartition(".")
+        if not hmac.compare_digest(signature.encode("ascii"), self._signature(payload).encode("ascii")):
+            return None
+        try:
+            return UUID(payload.partition(".")[0])
+        except ValueError:  # signed by us but not our layout: only possible if the key was reused elsewhere
+            return None
 
     def hash(self, token: str) -> str:
-        return hashlib.sha256(token.encode("utf-8")).hexdigest()
+        # "surrogatepass": any text a client sends hashes without error; it just matches no stored token
+        return hashlib.sha256(token.encode("utf-8", "surrogatepass")).hexdigest()
 
     def _signature(self, payload: str) -> str:
         # The prefix keeps this signature apart from the JWTs signed with the same key.
-        digest = hmac.digest(self._key, f"refresh-token:{payload}".encode(), "sha256")
+        digest = hmac.digest(self._key, f"refresh-token:{payload}".encode("ascii"), "sha256")
         return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")

@@ -135,7 +135,7 @@ for good, and a refused scan never touches the code, so a genuine label is not u
   Making it exact would add a lock and a round trip to every scan.
 - Settings: `SCAN_LIMIT_PER_IP_PER_MINUTE`, `SCAN_LIMIT_PER_DEVICE_PER_MINUTE`,
   `DEVICE_REGISTER_LIMIT_PER_IP_PER_MINUTE`, `INVALID_SCAN_LIMIT_PER_IP`, `INVALID_SCAN_LIMIT_PER_DEVICE`,
-  `INVALID_SCAN_WINDOW_SECONDS`, `RATE_LIMIT_MAX_KEYS`. Needs `20261220090000_scan_rate_limit_indexes.sql`.
+  `INVALID_SCAN_WINDOW_SECONDS`, `RATE_LIMIT_MAX_KEYS`. Needs `20261218110000_scan_rate_limit_indexes.sql`.
 
 ## Invalid QR scans and the alert list
 
@@ -195,7 +195,7 @@ optional `serial_prefix` (default `<brand_code>-<YYMM>-`) and `include_png`.
   `--workers 2` or more: while one worker makes a big job, the others serve consumer scans at full speed.
 - The database re-checks the admin's current role, so a role taken away works at once, not 15 minutes later.
 - Refused: a batch that is recalled, closed or past its expiry date, an inactive product or brand.
-- Needs `20261219090000_create_code_job.sql`, `segno` (pure Python) and `VERIFY_BASE_URL` in `.env`.
+- Needs `20261218100000_create_code_job.sql`, `segno` (pure Python) and `VERIFY_BASE_URL` in `.env`.
 
 **Dummy labels to try with a phone:** `supabase/seed/dummy_data.sql` adds a demo brand, product and batch.
 
@@ -206,6 +206,37 @@ optional `serial_prefix` (default `<brand_code>-<YYMM>-`) and `include_png`.
 It seeds the demo catalog, generates the labels through the same service as the API and writes them to
 `output/dummy_labels/` (git-ignored). Open `print_sheet.html` and scan the screen with a phone camera or
 Google Lens; send a link's token to `POST /scans/verify` to see the genuine result.
+
+## Companies (admin panel)
+
+Read-only, for every signed-in admin role (VIEWER included). Needs `20261218120000_product_code_stats.sql` and `20261218130000_product_code_stats_slots.sql`.
+
+| Endpoint | Returns |
+|---|---|
+| `GET /admin/companies?q=&status=&limit=&cursor=` | Companies in name order, each with product counts and label numbers |
+| `GET /admin/companies/{brand_id}` | One company, same shape |
+| `GET /admin/companies/{brand_id}/products?q=&status=&limit=&cursor=` | Its products in name order, with batch counts and label numbers |
+
+- **Label numbers** (`labels`): `issued`, `unused` (not verified yet), `verified`, `expired`, `revoked`,
+  `scanned` (at least once), `scanned_more_than_once` (possible copies), `total_scans`, `last_issued_at`,
+  `last_scanned_at`.
+- **Fast at any size:** triggers on `auth_codes` keep these numbers per product in `product_code_stats`
+  (one counter update per statement: a 1000-label job or one scan), so a page reads a few counter rows
+  instead of counting labels and scans. Each call is one database round trip.
+- **Search** `q` matches part of the name or code (SKU for products); `%` and `_` are matched literally.
+- **Paging:** send `next_cursor` back as `cursor`; `null` means the last page. A broken cursor is 422
+  `INVALID_CURSOR`. Unknown query parameters are refused (422), not ignored.
+- **Safe JSON:** only the listed fields are sent (no hashes, files or admin ids); an `image_url` that is not
+  an http(s) link is sent as `null`; responses carry `Cache-Control: no-store`.
+- **Status codes:** 200; 401 `INVALID_ACCESS_TOKEN`; 404 `BRAND_NOT_FOUND`; 405 wrong method;
+  422 `VALIDATION_ERROR` / `INVALID_CURSOR`; 503 `SERVICE_BUSY` / `SERVICE_UNAVAILABLE` with `Retry-After`;
+  500 `INTERNAL_ERROR` (details only in the server log).
+
+**Dummy companies** for the admin panel (7 made-up brands, 17 products, about 2,900 labels, scans,
+copies and revoked labels, all through the real services):
+`.venv\Scripts\python scripts\dummy_companies.py --admin-id <platform_admin_id>`. Safe to run again:
+products that already have labels are skipped. The label tokens are never saved, so these labels cannot
+be printed.
 
 ## Deploying
 

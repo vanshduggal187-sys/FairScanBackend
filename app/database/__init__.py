@@ -9,6 +9,7 @@ from app.database.admin_auth_repository import AdminAuthRepository
 from app.database.alert_repository import AlertRepository
 from app.database.base_repository import BaseRepository
 from app.database.code_job_repository import CodeJobRepository
+from app.database.company_repository import CompanyRepository
 from app.database.connection import Database
 from app.database.device_repository import DeviceRepository
 from app.database.errors import DatabaseBusyError, DatabaseUnavailableError
@@ -21,6 +22,7 @@ __all__ = [
     "AlertRepository",
     "BaseRepository",
     "CodeJobRepository",
+    "CompanyRepository",
     "Database",
     "DatabaseBusyError",
     "DatabaseUnavailableError",

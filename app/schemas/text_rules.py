@@ -12,6 +12,15 @@ class StorableText:
         return value
 
 
+class BlankAsMissing:
+    """An optional filter sent empty (?q= from a cleared search box) means no filter, not an error."""
+
+    def __call__(self, value: Any) -> Any:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+
 class StorableJson:
     """Accepts only JSON that Postgres can store as jsonb and that is at most max_bytes long."""
 

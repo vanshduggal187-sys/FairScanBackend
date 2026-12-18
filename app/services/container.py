@@ -18,6 +18,7 @@ from app.database import (
     AdminAuthRepository,
     AlertRepository,
     CodeJobRepository,
+    CompanyRepository,
     Database,
     DeviceRepository,
     HealthRepository,
@@ -26,9 +27,11 @@ from app.database import (
 from app.services.admin_auth_service import AdminAuthService
 from app.services.alert_service import AlertService
 from app.services.code_job_service import CodeJobService
+from app.services.company_service import CompanyService
 from app.services.device_service import DeviceService
 from app.services.health_service import HealthService
 from app.services.label_pack import LabelPackBuilder
+from app.services.page_cursor import PageCursor
 from app.services.rate_limiter import ClientNetwork, RateLimiter, ScanLimits
 from app.services.scan_response_builder import ScanResponseBuilder
 from app.services.scan_service import ScanService
@@ -69,7 +72,9 @@ class ServiceContainer:
             email_domain=settings.admin_email_domain,
             signup_enabled=settings.admin_signup_enabled,
         )
-        self.alerts = AlertService(AlertRepository(db))
+        cursor = PageCursor()  # list pages of the admin panel
+        self.alerts = AlertService(AlertRepository(db), cursor)
+        self.companies = CompanyService(CompanyRepository(db), cursor)
         renderer = QrLabelRenderer(qr_size_mm=settings.label_qr_size_mm)
         self.code_jobs = CodeJobService(
             CodeJobRepository(db),

@@ -1,5 +1,6 @@
 """GET /admin/alerts without a database: the access token check, filters and paging."""
 
+import base64
 import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -11,7 +12,7 @@ from fastapi.testclient import TestClient
 
 from app.core.security import AccessTokenIssuer, PasswordHasher, RefreshTokenCodec
 from app.main import FairScanApplication
-from app.services import AdminAuthService, AlertService
+from app.services import AdminAuthService, AlertService, PageCursor
 
 KEY = "unit-test-jwt-secret-key-0123456789"
 URL = "/api/v1/admin/alerts"
@@ -46,7 +47,7 @@ class Harness:
             None, PasswordHasher("unit-test-password-secret-0123456789", rounds=4),  # type: ignore[arg-type]
             self.tokens, RefreshTokenCodec(KEY), email_domain="fairscans.com", signup_enabled=True)
         self.repo = FakeAlertRepository(alert_count)
-        self.alerts = AlertService(self.repo)  # type: ignore[arg-type]
+        self.alerts = AlertService(self.repo, PageCursor())  # type: ignore[arg-type]
         app = FairScanApplication().build()
         app.state.services = self
         self.client = TestClient(app, raise_server_exceptions=False)
@@ -103,11 +104,30 @@ def test_wrong_filters_are_422(api: Harness, params: dict[str, Any]) -> None:
     assert res.status_code == 422 and res.json()["error"]["code"] == "VALIDATION_ERROR"
 
 
-@pytest.mark.parametrize("cursor", ["not-base64!!", "aGVsbG8", "MjAyNi0xMi0xOFQxMDowMDowMHxub3QtYS11dWlk"])
+DEEP_CURSOR = base64.urlsafe_b64encode(b"[" * 3072).decode().rstrip("=")  # 4096 characters of nesting
+
+
+@pytest.mark.parametrize("cursor", [
+    "not-base64!!", "aGVsbG8", "MjAyNi0xMi0xOFQxMDowMDowMHxub3QtYS11dWlk",
+    base64.urlsafe_b64encode(b"[" * 150).decode(),  # nested JSON that fits the 200-character limit
+    base64.urlsafe_b64encode(f"2026-12-18T10:00:00|{uuid4()}".encode()).decode(),  # old format without a time zone
+], ids=lambda cursor: f"{len(cursor)}-chars")
 def test_made_up_cursor_is_422(api: Harness, cursor: str) -> None:
     res = api.get(api.token(), cursor=cursor)
     assert res.status_code == 422 and res.json()["error"]["code"] == "INVALID_CURSOR"
     assert api.repo.calls == []
+
+
+def test_an_overlong_cursor_is_422(api: Harness) -> None:
+    assert api.get(api.token(), cursor=DEEP_CURSOR).status_code == 422
+
+
+def test_page_links_from_before_the_deploy_still_work(api: Harness) -> None:
+    newest_first = sorted(api.repo.rows, key=lambda r: (r["created_at"], r["alert_id"]), reverse=True)
+    last = newest_first[1]
+    old = base64.urlsafe_b64encode(f"{last['created_at'].isoformat()}|{last['alert_id']}".encode()).decode().rstrip("=")
+    body = api.get(api.token(), cursor=old).json()
+    assert [item["alert_id"] for item in body["items"]] == [str(r["alert_id"]) for r in newest_first[2:]]
 
 
 def test_refuses_requests_without_a_valid_admin_token(api: Harness) -> None:

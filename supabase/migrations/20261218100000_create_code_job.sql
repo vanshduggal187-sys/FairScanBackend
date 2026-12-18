@@ -193,4 +193,4 @@ END;
 $$;
 
 COMMENT ON FUNCTION public.fn_create_code_job(uuid, uuid, uuid, varchar, varchar[], varchar[], text, inet, varchar)
-    IS 'Creates a code-generation job and its auth_codes from token hashes in one transaction. See migration 20261219090000.';
+    IS 'Creates a code-generation job and its auth_codes from token hashes in one transaction. See migration 20261218100000_create_code_job.sql.';

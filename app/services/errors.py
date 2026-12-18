@@ -114,3 +114,8 @@ class SerialRangeUnavailableError(ServiceError):
 class CodeJobNotFoundError(ServiceError):
     status_code = 404
     code = "CODE_JOB_NOT_FOUND"
+
+
+class BrandNotFoundError(ServiceError):
+    status_code = 404
+    code = "BRAND_NOT_FOUND"

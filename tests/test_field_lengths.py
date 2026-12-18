@@ -37,7 +37,7 @@ SAVED_IN = {
 NOT_SAVED = {
     "AdminSignupRequest.password", "AdminLoginRequest.email", "AdminLoginRequest.password",
     "AdminRefreshRequest.refresh_token", "VerifyRequest.token", "header.Idempotency-Key",
-    "query.cursor",
+    "query.cursor", "query.q",
 }
 
 
