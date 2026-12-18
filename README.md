@@ -107,6 +107,33 @@ characters (a UUID is fine), made once per scan, kept in `sessionStorage` and se
 retry or reload. A repeat within 24 hours then gets the original result, so a lost response does not
 turn a genuine product into "already scanned". Needs `20261215090000_verify_scan_idempotency.sql`.
 
+## Invalid QR scans and the alert list
+
+A scan whose token matches no label answers `INVALID_CODE` (HTTP 200). The device is **not** blocked:
+the scan is logged and raises an `INVALID_CODE_SCAN` alert instead. Repeats from the same device (or the
+same IP address when no `device_id` is sent) add to one open alert while it has seen a scan in the last
+hour, so a script sending thousands of codes makes one alert with a count:
+
+| Scans in the alert | Severity |
+|---|---|
+| 1 to 4 | `LOW` |
+| 5 to 19 | `MEDIUM` |
+| 20 or more | `HIGH` |
+
+`details` holds `scan_count`, `device_id`, `ip_address`, `user_agent`, `first_scanned_at` and
+`last_scanned_at`. Once the alert is acknowledged, resolved or dismissed, the next invalid scan opens a
+new one. Blocking a device stays a manual decision (`consumer_devices.is_blocked`).
+
+`GET /api/v1/admin/alerts` lists every alert type for the admin panel, newest first:
+
+- Header `Authorization: Bearer <access_token>`; missing, expired or forged tokens get 401
+  `INVALID_ACCESS_TOKEN`. Only the signature and expiry are checked (no database round trip), so
+  a token stays valid until it expires even after logout.
+- Optional filters: `status`, `alert_type`, `severity`; `limit` 1 to 100 (default 50).
+- `next_cursor` in the answer: send it as `cursor` for the next page; it is `null` on the last page.
+
+Needs `20261218090000_invalid_code_alerts.sql`.
+
 ## Deploying
 
 - `CORS_ALLOWED_ORIGINS`: the addresses of the verify page, admin panel and customer portal. Without

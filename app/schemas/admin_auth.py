@@ -69,6 +69,14 @@ class AdminProfile(BaseModel):
     created_at: datetime
 
 
+class AdminPrincipal(BaseModel):
+    """The admin a valid access token belongs to."""
+
+    platform_admin_id: UUID
+    session_id: UUID
+    role: str
+
+
 class AdminTokenResponse(BaseModel):
     access_token: str
     token_type: Literal["Bearer"] = "Bearer"

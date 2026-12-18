@@ -57,3 +57,13 @@ class AccountDisabledError(ServiceError):
 class InvalidRefreshTokenError(ServiceError):
     status_code = 401
     code = "INVALID_REFRESH_TOKEN"
+
+
+class InvalidAccessTokenError(ServiceError):
+    status_code = 401
+    code = "INVALID_ACCESS_TOKEN"
+
+
+class InvalidCursorError(ServiceError):
+    status_code = 422
+    code = "INVALID_CURSOR"

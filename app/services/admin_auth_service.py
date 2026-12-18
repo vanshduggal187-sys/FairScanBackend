@@ -5,6 +5,7 @@ from app.core.security import AccessTokenIssuer, PasswordHasher, RefreshTokenCod
 from app.database import AdminAuthRepository
 from app.schemas.admin_auth import (
     AdminLoginRequest,
+    AdminPrincipal,
     AdminProfile,
     AdminRefreshRequest,
     AdminSignupRequest,
@@ -15,6 +16,7 @@ from app.services.errors import (
     AccountExistsError,
     EmailDomainNotAllowedError,
     EmailTakenError,
+    InvalidAccessTokenError,
     InvalidCredentialsError,
     InvalidRefreshTokenError,
     PhoneTakenError,
@@ -24,7 +26,7 @@ from app.services.request_context import RequestContext
 
 
 class AdminAuthService:
-    """Signup, login, token refresh and logout for FairScan staff (platform_admins)."""
+    """Signup, login, token refresh, logout and access token checks for FairScan staff (platform_admins)."""
 
     USER_TYPE = "platform_admin"
     SIGNUP_ROLE = "VIEWER"  # least privilege: anyone who signs up can only read
@@ -127,6 +129,18 @@ class AdminAuthService:
             ip_address=context.parsed_ip,
             request_id=context.request_id,
         )
+
+    def authenticate(self, access_token: str | None) -> AdminPrincipal:
+        """The admin an access token belongs to. Checks the signature, expiry and token type only,
+        so it costs no database round trip: a logged-out token keeps working until it expires
+        (at most the access token lifetime), which is why the page deletes both tokens on logout."""
+        claims = self._access_tokens.read(access_token) if access_token else None
+        if claims is None or claims["typ"] != self.USER_TYPE:
+            raise InvalidAccessTokenError("Please log in again.")
+        try:
+            return AdminPrincipal(platform_admin_id=claims["sub"], session_id=claims["sid"], role=claims["role"])
+        except ValueError:  # signed here but malformed claims
+            raise InvalidAccessTokenError("Please log in again.") from None
 
     def _check_domain(self, email: str) -> None:
         if email.rpartition("@")[2] != self._email_domain:

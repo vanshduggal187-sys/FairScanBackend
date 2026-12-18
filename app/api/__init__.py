@@ -5,6 +5,7 @@ Controllers never import app.database and never contain SQL.
 
 from fastapi import APIRouter
 
+from app.api.admin_alerts import AdminAlertsController
 from app.api.admin_auth import AdminAuthController
 from app.api.base_controller import BaseController
 from app.api.devices import DeviceController
@@ -22,6 +23,7 @@ class ApiRouter:
             DeviceController(),
             ScanController(),
             AdminAuthController(),
+            AdminAlertsController(),
         ]
         for controller in self.controllers:
             self.router.include_router(controller.router)

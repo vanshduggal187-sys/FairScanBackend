@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import secrets
 import time
+from typing import Any
 from uuid import UUID
 
 import bcrypt
@@ -71,6 +72,18 @@ class AccessTokenIssuer:
             "exp": now + self.lifetime_seconds,
         }
         return jwt.encode(claims, self._key, algorithm=self.ALGORITHM)
+
+    def read(self, token: str) -> dict[str, Any] | None:
+        """The claims of a token signed here that has not expired, or None for any other token."""
+        try:
+            return jwt.decode(
+                token,
+                self._key,
+                algorithms=[self.ALGORITHM],  # never trust the algorithm named in the token
+                options={"require": ["sub", "typ", "sid", "role", "iat", "exp"]},
+            )
+        except jwt.InvalidTokenError:
+            return None
 
 
 class RefreshTokenCodec:

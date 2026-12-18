@@ -7,8 +7,16 @@ reads services from here, so it never has to import app.database.
 
 from app.core.config import Settings
 from app.core.security import AccessTokenIssuer, PasswordHasher, RefreshTokenCodec, TokenHasher
-from app.database import AdminAuthRepository, Database, DeviceRepository, HealthRepository, ScanRepository
+from app.database import (
+    AdminAuthRepository,
+    AlertRepository,
+    Database,
+    DeviceRepository,
+    HealthRepository,
+    ScanRepository,
+)
 from app.services.admin_auth_service import AdminAuthService
+from app.services.alert_service import AlertService
 from app.services.device_service import DeviceService
 from app.services.health_service import HealthService
 from app.services.scan_response_builder import ScanResponseBuilder
@@ -36,3 +44,4 @@ class ServiceContainer:
             email_domain=settings.admin_email_domain,
             signup_enabled=settings.admin_signup_enabled,
         )
+        self.alerts = AlertService(AlertRepository(db))
