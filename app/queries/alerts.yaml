@@ -1,0 +1,18 @@
+# Queries used by app/database/alert_repository.py (fraud alerts for the admin panel).
+
+list_alerts:
+  description: >
+    Alerts newest first, optionally one status, type and severity. Keyset paging: the next
+    page starts after (before_created_at, before_alert_id), so pages stay stable while new
+    alerts arrive. Fetch one row more than the page size to know whether a next page exists.
+  sql: |
+    SELECT alert_id, alert_type, severity, status, title, details,
+           brand_id, code_id, scan_id, created_at, updated_at
+    FROM public.fraud_alerts
+    WHERE (:status::varchar IS NULL OR status = :status::varchar)
+      AND (:alert_type::varchar IS NULL OR alert_type = :alert_type::varchar)
+      AND (:severity::varchar IS NULL OR severity = :severity::varchar)
+      AND (:before_created_at::timestamptz IS NULL
+           OR (created_at, alert_id) < (:before_created_at::timestamptz, :before_alert_id::uuid))
+    ORDER BY created_at DESC, alert_id DESC
+    LIMIT :row_limit

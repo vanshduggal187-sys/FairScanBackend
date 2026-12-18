@@ -1,0 +1,6 @@
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+markers = [
+    "integration: runs against DATABASE_URL; enable with RUN_DB_TESTS=1",
+]

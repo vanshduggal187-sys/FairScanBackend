@@ -1,0 +1,155 @@
+# Queries used by app/database/admin_auth_repository.py (FairScan staff signup and login).
+# Each write also adds its audit_logs row in the same statement: one round trip, and
+# the change and its audit entry can never be saved without each other.
+
+create_admin:
+  description: >
+    Sign up a staff member unless a live account already uses the email or the phone number.
+    Always returns one row: email_taken / phone_taken say what is in use, and
+    platform_admin_id is NULL when no account was created. If another signup takes the same
+    email or phone at the same moment, the unique indexes refuse this one: platform_admin_id
+    is NULL while both flags are false.
+  sql: |
+    WITH taken AS (
+        SELECT COALESCE(bool_or(lower(email) = :email), false) AS email_taken,
+               COALESCE(bool_or(phone = :phone), false) AS phone_taken
+        FROM public.platform_admins
+        WHERE deleted_at IS NULL
+          AND (lower(email) = :email OR phone = :phone)
+    ), admin AS (
+        INSERT INTO public.platform_admins
+               (first_name, last_name, full_name, phone, email, role, status, password_hash, password_changed_at)
+        SELECT :first_name::varchar, :last_name::varchar, :full_name::varchar, :phone::varchar, :email::varchar,
+               :role::varchar, 'ACTIVE', :password_hash::varchar, now()
+        FROM taken
+        WHERE NOT email_taken AND NOT phone_taken
+        ON CONFLICT DO NOTHING
+        RETURNING platform_admin_id, first_name, last_name, email, phone, role, status, created_at
+    ), audit AS (
+        INSERT INTO public.audit_logs (actor_type, actor_id, action, entity_type, entity_id, new_values, ip_address, request_id)
+        SELECT 'PLATFORM_ADMIN', platform_admin_id, 'admin.signup', 'platform_admins', platform_admin_id::text,
+               jsonb_build_object('email', email, 'role', role), :ip_address::inet, :request_id::varchar
+        FROM admin
+    )
+    SELECT t.email_taken, t.phone_taken, a.*
+    FROM taken t LEFT JOIN admin a ON true
+
+find_for_login:
+  description: What the login check needs to know about the live account with this email.
+  sql: |
+    SELECT platform_admin_id,
+           password_hash,
+           status,
+           COALESCE(locked_until > now(), false) AS is_locked
+    FROM public.platform_admins
+    WHERE lower(email) = :email
+      AND deleted_at IS NULL
+
+record_failed_login:
+  description: >
+    Count a wrong password and lock the account once max_attempts is reached. Does nothing
+    while the account is locked or when platform_admin_id is NULL (unknown email). The first
+    failure after a lock has ended starts a new count.
+  sql: |
+    WITH admin AS (
+        UPDATE public.platform_admins
+           SET failed_login_count = CASE WHEN locked_until IS NULL THEN failed_login_count + 1 ELSE 1 END,
+               locked_until = CASE WHEN locked_until IS NULL AND failed_login_count + 1 >= :max_attempts
+                                   THEN now() + make_interval(secs => :lock_seconds) END
+         WHERE platform_admin_id = :platform_admin_id::uuid
+           AND (locked_until IS NULL OR locked_until <= now())
+        RETURNING platform_admin_id, failed_login_count, locked_until
+    )
+    INSERT INTO public.audit_logs (actor_type, actor_id, action, entity_type, entity_id, new_values, ip_address, request_id)
+    SELECT 'PLATFORM_ADMIN', platform_admin_id,
+           CASE WHEN locked_until IS NULL THEN 'admin.login_failed' ELSE 'admin.locked' END,
+           'platform_admins', platform_admin_id::text,
+           jsonb_build_object('failed_login_count', failed_login_count, 'locked_until', locked_until),
+           :ip_address::inet, :request_id::varchar
+    FROM admin
+
+start_session:
+  description: >
+    Finish a successful login: reset the failure count and open a session. Returns no row if
+    the account was locked, disabled or given a new password since find_for_login read it.
+  sql: |
+    WITH admin AS (
+        UPDATE public.platform_admins
+           SET failed_login_count = 0, locked_until = NULL, last_login_at = now()
+         WHERE platform_admin_id = :platform_admin_id
+           AND password_hash = :password_hash
+           AND status = 'ACTIVE'
+           AND deleted_at IS NULL
+           AND (locked_until IS NULL OR locked_until <= now())
+        RETURNING platform_admin_id, first_name, last_name, email, phone, role, status, created_at
+    ), session AS (
+        INSERT INTO public.user_sessions
+               (session_id, platform_admin_id, refresh_token_hash, ip_address, user_agent, expires_at)
+        SELECT :session_id::uuid, platform_admin_id, :refresh_token_hash::varchar, :ip_address::inet,
+               :user_agent::text, now() + make_interval(secs => :session_seconds)
+        FROM admin
+        RETURNING session_id, expires_at
+    ), audit AS (
+        INSERT INTO public.audit_logs (actor_type, actor_id, action, entity_type, entity_id, ip_address, request_id)
+        SELECT 'PLATFORM_ADMIN', a.platform_admin_id, 'admin.login', 'user_sessions', s.session_id::text,
+               :ip_address::inet, :request_id::varchar
+        FROM admin a CROSS JOIN session s
+    )
+    SELECT a.*, s.session_id, s.expires_at AS session_expires_at
+    FROM admin a CROSS JOIN session s
+
+rotate_session:
+  description: >
+    Swap a valid refresh token for a new one; returns no row when it is not valid. A token that
+    was already swapped has leaked or been copied, so using it again revokes the session. Call
+    this only with a token whose signature was checked: any other hash would revoke it too.
+    Two refreshes at the same moment: one wins, the other gets no row and nothing is revoked.
+  sql: |
+    WITH rotated AS (
+        UPDATE public.user_sessions s
+           SET refresh_token_hash = :new_token_hash, last_used_at = now()
+          FROM public.platform_admins a
+         WHERE s.session_id = :session_id
+           AND s.refresh_token_hash = :old_token_hash
+           AND s.revoked_at IS NULL
+           AND s.expires_at > now()
+           AND a.platform_admin_id = s.platform_admin_id
+           AND a.status = 'ACTIVE'
+           AND a.deleted_at IS NULL
+        RETURNING a.platform_admin_id, a.first_name, a.last_name, a.email, a.phone, a.role, a.status, a.created_at,
+                  s.session_id, s.expires_at AS session_expires_at
+    ), reused AS (
+        UPDATE public.user_sessions
+           SET revoked_at = now()
+         WHERE session_id = :session_id
+           AND platform_admin_id IS NOT NULL
+           AND refresh_token_hash <> :old_token_hash
+           AND revoked_at IS NULL
+        RETURNING session_id, platform_admin_id
+    ), audit AS (
+        INSERT INTO public.audit_logs (actor_type, actor_id, action, entity_type, entity_id, ip_address, request_id)
+        SELECT 'PLATFORM_ADMIN', platform_admin_id, 'admin.refresh_token_reused', 'user_sessions', session_id::text,
+               :ip_address::inet, :request_id::varchar
+        FROM reused
+    )
+    SELECT * FROM rotated
+
+end_session:
+  description: >
+    Log out: revoke the session. Does nothing when it has already ended, so logging out twice
+    is safe. Matches on the session alone, not on the token's hash: a logout that arrives
+    together with a refresh still ends the session. Call this only with a session id taken
+    from a token whose signature was checked.
+  sql: |
+    WITH ended AS (
+        UPDATE public.user_sessions
+           SET revoked_at = now()
+         WHERE session_id = :session_id
+           AND platform_admin_id IS NOT NULL
+           AND revoked_at IS NULL
+        RETURNING session_id, platform_admin_id
+    )
+    INSERT INTO public.audit_logs (actor_type, actor_id, action, entity_type, entity_id, ip_address, request_id)
+    SELECT 'PLATFORM_ADMIN', platform_admin_id, 'admin.logout', 'user_sessions', session_id::text,
+           :ip_address::inet, :request_id::varchar
+    FROM ended

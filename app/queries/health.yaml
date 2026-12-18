@@ -1,0 +1,6 @@
+# Queries used by app/database/health_repository.py
+
+ping:
+  description: Cheapest possible round trip to prove the database answers.
+  sql: |
+    SELECT 1 AS ok

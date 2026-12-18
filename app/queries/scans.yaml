@@ -1,0 +1,81 @@
+# Queries used by app/database/scan_repository.py
+
+verify_scan:
+  description: >
+    The whole verify step in ONE round trip (latency matters: every extra trip
+    to the database adds a full network round trip to the scan).
+    1. gate      - looks up the device; an unknown device_id counts as no device.
+    2. v         - fn_verify_scan locks the code, writes scan_events (+ history /
+                   alerts) and returns one row. Skipped for a blocked device:
+                   OFFSET 0 keeps the subquery separate, so its WHERE runs before
+                   the function and nothing is logged.
+    3. x         - product, batch, brand and the first genuine scan's city for the
+                   verify page. OFFSET 0 keeps it a per-code lookup through the
+                   primary keys; without it the planner may hash-join whole tables.
+    first_scan_city is empty on a GENUINE_FIRST_SCAN: the first scan is this very scan.
+    A retry with the same metadata.idempotency_key gets the original scan back and
+    nothing is logged again.
+  sql: |
+    WITH gate AS (
+        SELECT d.device_id,
+               COALESCE(d.is_blocked, false) AS device_blocked
+        FROM (SELECT 1) AS one
+        LEFT JOIN public.consumer_devices d ON d.device_id = :device_id
+    )
+    SELECT g.device_blocked,
+           v.out_scan_id          AS scan_id,
+           v.out_scan_ref         AS scan_ref,
+           v.out_scan_result      AS scan_result,
+           v.out_code_id          AS code_id,
+           v.out_code_serial      AS code_serial,
+           v.out_scan_sequence_no AS scan_sequence_no,
+           v.out_first_scanned_at AS first_scanned_at,
+           v.out_batch_status     AS batch_status,
+           v.out_recall_reason    AS recall_reason,
+           x.product_name,
+           x.sku,
+           x.image_url,
+           x.batch_number,
+           x.manufacturing_date,
+           x.expiry_date,
+           x.brand_name,
+           x.support_phone,
+           x.first_scan_city
+    FROM gate g
+    LEFT JOIN LATERAL (
+        SELECT *
+        FROM public.fn_verify_scan(
+               p_token_hash   => :token_hash,
+               p_consumer_id  => :consumer_id,
+               p_device_id    => g.device_id,
+               p_scan_channel => :scan_channel,
+               p_ip_address   => :ip_address,
+               p_user_agent   => :user_agent,
+               p_latitude     => :latitude,
+               p_longitude    => :longitude,
+               p_country_code => :country_code,
+               p_city         => :city,
+               p_request_id   => :request_id,
+               p_metadata     => :metadata,
+               p_timezone     => :timezone)
+        WHERE NOT g.device_blocked
+        OFFSET 0
+    ) v ON true
+    LEFT JOIN LATERAL (
+        SELECT p.product_name,
+               p.sku,
+               p.image_url,
+               b.batch_number,
+               b.manufacturing_date,
+               b.expiry_date,
+               br.brand_name,
+               br.support_phone,
+               fs.city AS first_scan_city
+        FROM public.auth_codes c
+        JOIN public.products        p  ON p.product_id = c.product_id
+        JOIN public.product_batches b  ON b.batch_id   = c.batch_id
+        JOIN public.brands          br ON br.brand_id  = c.brand_id
+        LEFT JOIN public.scan_events fs ON fs.scan_id  = c.consumed_scan_id AND fs.scan_id <> v.out_scan_id
+        WHERE c.code_id = v.out_code_id
+        OFFSET 0
+    ) x ON true
