@@ -5,6 +5,17 @@ verify_scan:
     The whole verify step in ONE round trip (latency matters: every extra trip
     to the database adds a full network round trip to the scan).
     1. gate      - looks up the device; an unknown device_id counts as no device.
+       limits    - wrong-code limit (shared by every worker): the newest INVALID_CODE scans of the
+                   client's IP network (the address for IPv4, its /64 for IPv6, matched exactly) and
+                   of the device inside the window, at most the limit read (partial indexes
+                   idx_scans_invalid_net_time / idx_scans_invalid_device_time: a short index read).
+                   Approximate under a burst: requests running at the same moment count from their
+                   own snapshot, so a few may pass the limit together (exactness would need a lock
+                   and an extra round trip on every scan). A retry of a scan already answered (same
+                   idempotency_key on the same code) is never refused, so it still gets its original result.
+                   At the limit the scan is refused: fn_verify_scan does not run, the code is not
+                   touched, one RATE_LIMITED scan_events row is written, and retry_after says when
+                   the oldest counted wrong code leaves the window.
     2. v         - fn_verify_scan locks the code, writes scan_events (+ history /
                    alerts) and returns one row. Skipped for a blocked device:
                    OFFSET 0 keeps the subquery separate, so its WHERE runs before
@@ -21,8 +32,60 @@ verify_scan:
                COALESCE(d.is_blocked, false) AS device_blocked
         FROM (SELECT 1) AS one
         LEFT JOIN public.consumer_devices d ON d.device_id = :device_id
+    ), ip_invalid AS (
+        SELECT s.scanned_at
+        FROM public.scan_events s
+        WHERE :ip_network::cidr IS NOT NULL
+          -- the same expression as idx_scans_invalid_net_time, so the index is used
+          AND (CASE family(s.ip_address) WHEN 6 THEN network(set_masklen(s.ip_address, 64))
+                                         ELSE network(s.ip_address) END) = :ip_network::cidr
+          AND s.scanned_at > now() - make_interval(secs => :invalid_window_seconds)
+          AND s.scan_result = 'INVALID_CODE'
+        ORDER BY s.scanned_at DESC
+        LIMIT :ip_invalid_limit
+    ), device_invalid AS (
+        SELECT s.scanned_at
+        FROM gate g
+        JOIN public.scan_events s ON s.device_id = g.device_id
+        WHERE s.scanned_at > now() - make_interval(secs => :invalid_window_seconds)
+          AND s.scan_result = 'INVALID_CODE'
+        ORDER BY s.scanned_at DESC
+        LIMIT :device_invalid_limit
+    ), counted AS (
+        SELECT (SELECT count(*) FROM ip_invalid)     >= :ip_invalid_limit     AS ip_full,
+               (SELECT min(scanned_at) FROM ip_invalid)                       AS ip_oldest,
+               (SELECT count(*) FROM device_invalid) >= :device_invalid_limit AS device_full,
+               (SELECT min(scanned_at) FROM device_invalid)                   AS device_oldest
+    ), limits AS (
+        SELECT g.device_id,
+               g.device_blocked,
+               CASE WHEN NOT g.device_blocked AND (c.ip_full OR c.device_full)
+                    -- a retry of a scan already answered still gets its original result (as in fn_verify_scan)
+                    THEN NOT EXISTS (
+                        SELECT 1
+                        FROM public.auth_codes ac
+                        JOIN public.scan_events s ON s.code_id = ac.code_id
+                        WHERE ac.token_hash = :token_hash
+                          AND s.scanned_at > now() - interval '24 hours'
+                          AND s.metadata ->> 'idempotency_key' = :metadata::jsonb ->> 'idempotency_key')
+                    ELSE false
+               END AS rate_limited,
+               greatest(1, ceil(extract(epoch FROM
+                   greatest(CASE WHEN c.ip_full THEN c.ip_oldest END,
+                            CASE WHEN c.device_full THEN c.device_oldest END)
+                   + make_interval(secs => :invalid_window_seconds) - now())))::integer AS retry_after
+        FROM gate g, counted c
+    ), refused AS (
+        INSERT INTO public.scan_events (device_id, scan_result, scan_channel, submitted_token_hash,
+                                        ip_address, user_agent, request_id, metadata, scanned_at)
+        SELECT l.device_id, 'RATE_LIMITED', :scan_channel, :token_hash,
+               :ip_address, :user_agent, :request_id, :metadata, now()
+        FROM limits l
+        WHERE l.rate_limited
     )
     SELECT g.device_blocked,
+           g.rate_limited,
+           g.retry_after,
            v.out_scan_id          AS scan_id,
            v.out_scan_ref         AS scan_ref,
            v.out_scan_result      AS scan_result,
@@ -41,7 +104,7 @@ verify_scan:
            x.brand_name,
            x.support_phone,
            x.first_scan_city
-    FROM gate g
+    FROM limits g
     LEFT JOIN LATERAL (
         SELECT *
         FROM public.fn_verify_scan(
@@ -58,7 +121,7 @@ verify_scan:
                p_request_id   => :request_id,
                p_metadata     => :metadata,
                p_timezone     => :timezone)
-        WHERE NOT g.device_blocked
+        WHERE NOT g.device_blocked AND NOT g.rate_limited
         OFFSET 0
     ) v ON true
     LEFT JOIN LATERAL (

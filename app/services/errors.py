@@ -3,10 +3,20 @@ class ServiceError(Exception):
 
     status_code = 400
     code = "BAD_REQUEST"
+    retry_after: int | None = None  # seconds; sent as the Retry-After header when set
 
     def __init__(self, message: str) -> None:
         super().__init__(message)
         self.message = message
+
+
+class RateLimitedError(ServiceError):
+    status_code = 429
+    code = "RATE_LIMITED"
+
+    def __init__(self, message: str, *, retry_after: int) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after
 
 
 class DeviceBlockedError(ServiceError):
@@ -67,3 +77,40 @@ class InvalidAccessTokenError(ServiceError):
 class InvalidCursorError(ServiceError):
     status_code = 422
     code = "INVALID_CURSOR"
+
+
+class RoleNotAllowedError(ServiceError):
+    status_code = 403
+    code = "ROLE_NOT_ALLOWED"
+
+
+class QuantityTooLargeError(ServiceError):
+    status_code = 422
+    code = "QUANTITY_TOO_LARGE"
+
+
+class ProductNotFoundError(ServiceError):
+    status_code = 404
+    code = "PRODUCT_NOT_FOUND"
+
+
+class BatchNotFoundError(ServiceError):
+    status_code = 404
+    code = "BATCH_NOT_FOUND"
+
+
+class LabelsNotAllowedError(ServiceError):
+    """The product, batch or brand may not receive new labels (inactive, recalled or closed)."""
+
+    status_code = 409
+    code = "LABEL_GENERATION_BLOCKED"
+
+
+class SerialRangeUnavailableError(ServiceError):
+    status_code = 409
+    code = "SERIAL_RANGE_UNAVAILABLE"
+
+
+class CodeJobNotFoundError(ServiceError):
+    status_code = 404
+    code = "CODE_JOB_NOT_FOUND"

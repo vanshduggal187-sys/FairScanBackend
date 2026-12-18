@@ -30,6 +30,8 @@ SAVED_IN = {
     "DeviceRegisterRequest.device_fingerprint": ["consumer_devices.device_fingerprint"],
     "DeviceRegisterRequest.device_model": ["consumer_devices.device_model"],
     "DeviceRegisterRequest.app_version": ["consumer_devices.app_version"],
+    "CodeJobRequest.serial_prefix": ["code_generation_jobs.serial_prefix"],  # + 10 digits in auth_codes.code_serial
+    "CodeJobRevokeRequest.reason": ["code_status_history.reason"],  # also code_generation_jobs.error_message (text)
 }
 # only compared, or saved as a hash of fixed length, or inside a jsonb column
 NOT_SAVED = {
@@ -92,6 +94,8 @@ def test_every_text_field_is_limited_and_fits_its_column() -> None:
             assert limit <= columns[column], f"{field} allows {limit} characters, {column} holds {columns[column]}"
     full_name = (fields["AdminSignupRequest.first_name"] or 0) + 1 + (fields["AdminSignupRequest.last_name"] or 0)
     assert full_name <= columns["platform_admins.full_name"]
+    serial = (fields["CodeJobRequest.serial_prefix"] or 0) + 10  # CodeJobService.SERIAL_DIGITS
+    assert serial <= columns["auth_codes.code_serial"]
 
 
 def longest_signup() -> dict[str, str]:

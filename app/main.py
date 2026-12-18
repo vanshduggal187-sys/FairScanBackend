@@ -46,7 +46,7 @@ class FairScanApplication:
                 allow_origins=self._http.origins,
                 allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
                 allow_headers=["Authorization", "Content-Type", "Idempotency-Key", "X-Request-ID"],
-                expose_headers=["Retry-After"],
+                expose_headers=["Retry-After", "Content-Disposition", "X-Job-Id", "X-Job-Reference"],
                 max_age=600,
             )
         if self._http.proxies:  # added last, so it runs first: everything after it sees the visitor's IP
@@ -54,8 +54,23 @@ class FairScanApplication:
 
     @asynccontextmanager
     async def lifespan(self, app: FastAPI) -> AsyncIterator[None]:
-        settings = self._settings or Settings()  # type: ignore[call-arg]  # values come from the environment
-        db = Database(
+        settings = self.settings()
+        db = self.database(settings)
+        db.connect()  # opens min_size warm connections before the first request (blocks only at startup)
+        app.state.settings = settings
+        app.state.db = db
+        app.state.services = ServiceContainer(db, settings)
+        try:
+            yield
+        finally:
+            db.close()
+
+    def settings(self) -> Settings:
+        return self._settings or Settings()  # type: ignore[call-arg]  # values come from the environment
+
+    def database(self, settings: Settings) -> Database:
+        """The connection pool, not yet connected. Also used by scripts/ to run the services."""
+        return Database(
             settings.database_url.get_secret_value(),
             QueryLoader().load(),  # fails fast on a broken YAML file
             min_size=settings.db_pool_min_size,
@@ -69,14 +84,6 @@ class FairScanApplication:
             statement_timeout_seconds=settings.db_statement_timeout_seconds,
             idle_in_transaction_timeout_seconds=settings.db_idle_in_transaction_timeout_seconds,
         )
-        db.connect()  # opens min_size warm connections before the first request (blocks only at startup)
-        app.state.settings = settings
-        app.state.db = db
-        app.state.services = ServiceContainer(db, settings)
-        try:
-            yield
-        finally:
-            db.close()
 
 
 app = FairScanApplication().build()

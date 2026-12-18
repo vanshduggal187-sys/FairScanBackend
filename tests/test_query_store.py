@@ -53,6 +53,7 @@ def test_project_queries_load() -> None:
     store = loader.load()
     assert {"health.ping", "devices.upsert_device", "scans.verify_scan", "session.configure_session"} <= set(store.names())
     verify = store.get("scans.verify_scan")
-    assert verify.params[:2] == ("device_id", "token_hash") and len(verify.params) == 13 and "%(timezone)s" in verify.sql and ":" not in verify.sql.replace("::", "")
+    assert verify.params[:2] == ("device_id", "ip_network") and len(verify.params) == 17
+    assert "%(timezone)s" in verify.sql and ":" not in verify.sql.replace("::", "")
     with pytest.raises(QueryError, match="unknown query"):
         store.get("scans.nope")

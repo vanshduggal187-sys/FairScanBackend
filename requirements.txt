@@ -15,6 +15,7 @@ PyJWT==2.10.1
 pydantic==2.13.4
 pydantic-settings==2.14.2
 tzdata==2026.2
+segno==1.6.6       # QR codes; pure Python (no compiled parts for Smart App Control to block)
 
 # tests
 pytest==8.4.2

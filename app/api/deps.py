@@ -11,7 +11,14 @@ from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.schemas.admin_auth import AdminPrincipal
-from app.services import AdminAuthService, AlertService, DeviceService, HealthService, ScanService
+from app.services import (
+    AdminAuthService,
+    AlertService,
+    CodeJobService,
+    DeviceService,
+    HealthService,
+    ScanService,
+)
 
 
 class ServiceProvider:
@@ -33,6 +40,9 @@ class ServiceProvider:
 
     def alerts(self, request: Request) -> AlertService:
         return request.app.state.services.alerts
+
+    def code_jobs(self, request: Request) -> CodeJobService:
+        return request.app.state.services.code_jobs
 
     def current_admin(
         self,

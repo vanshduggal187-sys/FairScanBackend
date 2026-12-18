@@ -19,7 +19,7 @@ class ScanController(BaseController):
             self.verify,
             methods=["POST"],
             response_model=VerifyResponse,
-            responses={403: {"model": ErrorResponse}, 503: {"model": ErrorResponse}},
+            responses={403: {"model": ErrorResponse}, 429: {"model": ErrorResponse}, 503: {"model": ErrorResponse}},
         )
 
     def verify(

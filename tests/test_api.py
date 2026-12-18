@@ -11,6 +11,7 @@ from app.main import FairScanApplication
 from app.schemas.devices import DeviceRegisterResponse
 from app.schemas.scans import ScanActions, VerifyResponse
 from app.services import DeviceBlockedError, HealthService, ServiceUnavailableError
+from app.services.errors import RateLimitedError
 
 TOKEN = "7Hk2pQ9xLm4TzR8bWc1nYa"
 
@@ -32,7 +33,7 @@ class FakeScanService:
 
 
 class FakeDeviceService:
-    def register(self, request):  # noqa: ANN001, ANN201
+    def register(self, request, context):  # noqa: ANN001, ANN201
         return DeviceRegisterResponse(device_id=uuid4())
 
 
@@ -198,3 +199,10 @@ def test_visitor_ip_comes_only_from_trusted_proxies(
 def test_wrong_http_settings_stop_the_start(setting: dict[str, str]) -> None:
     with pytest.raises(ValueError):
         HttpSettings(_env_file=None, **setting)
+
+
+def test_rate_limited_scan_is_429_with_retry_after(clients: ClientFactory) -> None:
+    fake = FakeScanService(error=RateLimitedError("Too many scans in a short time. Please wait 12 seconds.", retry_after=12))
+    res = clients.make(scans=fake).post("/api/v1/scans/verify", json={"token": TOKEN})
+    assert res.status_code == 429 and res.headers["Retry-After"] == "12"
+    assert res.json() == {"error": {"code": "RATE_LIMITED", "message": "Too many scans in a short time. Please wait 12 seconds."}}

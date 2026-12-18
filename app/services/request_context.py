@@ -19,9 +19,14 @@ class RequestContext:
         if not self.ip_address:
             return None
         try:
-            return ipaddress.ip_address(self.ip_address)
+            ip = ipaddress.ip_address(self.ip_address)
         except ValueError:
             return None
+        # A dual-stack socket (or proxy) reports IPv4 visitors as ::ffff:a.b.c.d. Left as IPv6, every
+        # IPv4 visitor would fall in the same /64 (::/64) and share one rate limit.
+        if ip.version == 6 and ip.ipv4_mapped is not None:
+            return ip.ipv4_mapped
+        return ip
 
     @property
     def trimmed_user_agent(self) -> str | None:

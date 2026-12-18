@@ -8,19 +8,24 @@ import pytest
 from app.core.security import TokenHasher
 from app.schemas.scans import Location, VerifyRequest
 from app.services import DeviceBlockedError, RequestContext, ScanResponseBuilder, ScanService
+from app.services.errors import RateLimitedError
+from app.services.rate_limiter import ClientNetwork, RateLimiter, ScanLimits
 
 PEPPER = "p" * 32
 TOKEN = "7Hk2pQ9xLm4TzR8bWc1nYa"
+LIMITS = ScanLimits(per_ip_per_minute=60, per_device_per_minute=20, invalid_per_ip=30, invalid_per_device=10,
+                    invalid_window_seconds=600)
 
 
 def scan_row(result: str | None, *, matched: bool = True, seq: int | None = 1, batch_status: str = "ACTIVE",
              recall_reason: str | None = None, first_at: datetime | None = None, first_city: str | None = None,
-             device_blocked: bool = False) -> dict[str, Any]:
+             device_blocked: bool = False, rate_limited: bool = False, retry_after: int = 1) -> dict[str, Any]:
     """A row shaped like scans.verify_scan's output."""
-    details = matched and not device_blocked
+    refused = device_blocked or rate_limited
+    details = matched and not refused
     return {
-        "device_blocked": device_blocked,
-        "scan_id": None if device_blocked else 7, "scan_ref": None if device_blocked else uuid4(),
+        "device_blocked": device_blocked, "rate_limited": rate_limited, "retry_after": retry_after,
+        "scan_id": None if refused else 7, "scan_ref": None if refused else uuid4(),
         "scan_result": result, "code_id": uuid4() if details else None,
         "code_serial": "ACME-2612-0000000001" if details else None,
         "scan_sequence_no": seq if details else None, "first_scanned_at": first_at,
@@ -46,10 +51,11 @@ class FakeScanRepository:
 class ScanServiceHarness:
     """Builds a ScanService around a fake repository."""
 
-    def __init__(self, row: dict[str, Any]) -> None:
+    def __init__(self, row: dict[str, Any], limits: ScanLimits = LIMITS, clock: Any = None) -> None:
         self.repo = FakeScanRepository(row)
+        self.limiter = RateLimiter(max_keys=1000, **({"clock": clock} if clock else {}))
         self.service = ScanService(self.repo, TokenHasher(PEPPER), ScanResponseBuilder("Asia/Kolkata"),  # type: ignore[arg-type]
-                                   expiry_timezone="Asia/Kolkata")
+                                   self.limiter, ClientNetwork(), limits, expiry_timezone="Asia/Kolkata")
 
     def verify(self, request: VerifyRequest, context: RequestContext | None = None):  # noqa: ANN201
         return self.service.verify(request, context or RequestContext())

@@ -117,3 +117,28 @@ class Settings(BaseSettings):
 
     # Day boundary for batch expiry (system setting expiry.timezone).
     expiry_timezone: str = "Asia/Kolkata"
+
+    # ---- Rate limits on the public endpoints (POST /scans/verify, POST /devices/register).
+    # Layer 1, in each worker's memory, checked before any database work. Each request counts.
+    # With N uvicorn workers one client can get up to N times these numbers.
+    scan_limit_per_ip_per_minute: int = Field(default=60, ge=1, le=10000)
+    scan_limit_per_device_per_minute: int = Field(default=20, ge=1, le=10000)
+    device_register_limit_per_ip_per_minute: int = Field(default=20, ge=1, le=10000)
+    rate_limit_max_keys: int = Field(default=100_000, ge=1000, le=10_000_000)
+    # Layer 2, in the database, shared by every worker: after this many wrong QR codes (INVALID_CODE)
+    # within the window, the IP network / device may not verify until the oldest one leaves the window.
+    # The IP number is higher because many mobile users share one carrier IP (CGNAT).
+    invalid_scan_limit_per_ip: int = Field(default=30, ge=1, le=10000)
+    invalid_scan_limit_per_device: int = Field(default=10, ge=1, le=10000)
+    invalid_scan_window_seconds: int = Field(default=600, ge=60, le=86400)
+
+    # Start of the link inside every printed QR: <verify_base_url>/v/<token>. Printed labels can never
+    # change, so this must be a domain we keep for the life of the products. https only, no final slash;
+    # a short domain makes a smaller QR that scans faster.
+    verify_base_url: Annotated[str, Field(max_length=60, pattern=r"^https://[a-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~-]+)*$")]
+    # Labels one POST /admin/code-jobs may make. Generation is synchronous and uses the CPU: about 5 ms
+    # per label (8 ms with PNGs), so 1000 labels answer in roughly 5 to 8 seconds. Run uvicorn with
+    # several --workers so scans are not slowed by a big job on the same process.
+    code_job_max_quantity: int = Field(default=1000, ge=1, le=2000)
+    # Printed width and height of the QR itself, quiet zone not included (the HLD minimum is 20 mm).
+    label_qr_size_mm: float = Field(default=20.0, ge=20.0, le=100.0)

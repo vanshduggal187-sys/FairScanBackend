@@ -25,10 +25,16 @@ class ScanRepository(BaseRepository):
         request_id: str | None,
         metadata: dict[str, Any],
         timezone: str,
+        ip_network: str | None,
+        ip_invalid_limit: int,
+        device_invalid_limit: int,
+        invalid_window_seconds: int,
     ) -> dict[str, Any]:
-        """Device check + fn_verify_scan + verify-page details in a single statement.
+        """Device check + wrong-code limit + fn_verify_scan + verify-page details in a single statement.
 
-        If the device is blocked, `device_blocked` is true and nothing was logged.
+        If the device is blocked, `device_blocked` is true and nothing was logged. If the client's
+        IP network or device reached the wrong-code limit, `rate_limited` is true, the code was not
+        checked, one RATE_LIMITED scan was logged and `retry_after` is the wait in seconds.
         """
         row = self._db.fetch_one(
             "scans.verify_scan",
@@ -45,6 +51,10 @@ class ScanRepository(BaseRepository):
             request_id=request_id,
             metadata=metadata,
             timezone=timezone,
+            ip_network=ip_network,
+            ip_invalid_limit=ip_invalid_limit,
+            device_invalid_limit=device_invalid_limit,
+            invalid_window_seconds=invalid_window_seconds,
         )
         if row is None:  # the query always returns exactly one row
             raise RuntimeError("scans.verify_scan returned no row")

@@ -107,6 +107,36 @@ characters (a UUID is fine), made once per scan, kept in `sessionStorage` and se
 retry or reload. A repeat within 24 hours then gets the original result, so a lost response does not
 turn a genuine product into "already scanned". Needs `20261215090000_verify_scan_idempotency.sql`.
 
+## Rate limits on the public endpoints
+
+Two layers stop a script that sends fake QR codes or makes up device ids. Neither one blocks a device
+for good, and a refused scan never touches the code, so a genuine label is not used up by it.
+
+| Layer | Where | Default | Answer |
+|---|---|---|---|
+| Requests per IP network | memory of each worker, before any database work | 60 scans/min, 20 device registrations/min | 429 `RATE_LIMITED` + `Retry-After` |
+| Requests per device | memory of each worker | 20 scans/min | 429 |
+| Wrong codes per IP network | database, inside the one scan query; shared by every worker | 30 `INVALID_CODE` in 10 min | 429, logged as a `RATE_LIMITED` scan |
+| Wrong codes per device | database, same query | 10 `INVALID_CODE` in 10 min | 429, logged |
+
+- **Made-up device ids do not help:** the IP limits apply whatever device id is sent, and a device id
+  the database does not know is treated as no device.
+- **IP network:** the address for IPv4, its /64 for IPv6 (one phone or home gets a whole /64).
+- **Shared IPs:** many mobile users in India share one carrier IP (CGNAT), so the IP limits are generous;
+  the device limits are the tight ones.
+- **Behind a CDN or load balancer set `TRUSTED_PROXIES`**, or every visitor seems to come from the proxy's
+  IP and they all share one limit.
+- A scan counts against its IP and its device together, and only when both allow it: one phone that
+  is refused does not use up the allowance of others on the same Wi-Fi.
+- The memory layer counts per worker: with N workers a client can get up to N times its numbers. A flood
+  far beyond these limits belongs to the CDN / WAF in front of the API.
+- The wrong-code limit is approximate under a burst: scans that arrive at the same moment are counted
+  from the same snapshot, so a few may get past it together. The memory limits above bound how many.
+  Making it exact would add a lock and a round trip to every scan.
+- Settings: `SCAN_LIMIT_PER_IP_PER_MINUTE`, `SCAN_LIMIT_PER_DEVICE_PER_MINUTE`,
+  `DEVICE_REGISTER_LIMIT_PER_IP_PER_MINUTE`, `INVALID_SCAN_LIMIT_PER_IP`, `INVALID_SCAN_LIMIT_PER_DEVICE`,
+  `INVALID_SCAN_WINDOW_SECONDS`, `RATE_LIMIT_MAX_KEYS`. Needs `20261220090000_scan_rate_limit_indexes.sql`.
+
 ## Invalid QR scans and the alert list
 
 A scan whose token matches no label answers `INVALID_CODE` (HTTP 200). The device is **not** blocked:
@@ -133,6 +163,49 @@ new one. Blocking a device stays a manual decision (`consumer_devices.is_blocked
 - `next_cursor` in the answer: send it as `cursor` for the next page; it is `null` on the last page.
 
 Needs `20261218090000_invalid_code_alerts.sql`.
+
+## QR labels (code generation)
+
+| Endpoint (under `/api/v1`) | Who | Answer |
+|---|---|---|
+| `POST /admin/code-jobs` | `SUPER_ADMIN`, `OPERATIONS` | 201, the print file (ZIP), sent once |
+| `GET /admin/code-jobs/{job_id}` | any admin | the job: product, batch, quantity, serial range (no tokens) |
+| `POST /admin/code-jobs/{job_id}/revoke` | `SUPER_ADMIN`, `OPERATIONS` | body `reason`; the job's unscanned labels become `REVOKED`, the job `CANCELLED` |
+
+Body of the POST: `product_id`, `batch_id`, `quantity` (1 to `CODE_JOB_MAX_QUANTITY`, default 1000),
+optional `serial_prefix` (default `<brand_code>-<YYMM>-`) and `include_png`.
+
+- **What is in each QR:** only `<VERIFY_BASE_URL>/v/<token>`, a full https link. That is what makes the
+  phone camera, Google Lens, scanner apps and 2D barcode scanners offer to open the verify page; 1D
+  barcodes (Code 128, EAN) are only ever shown as text, so they are not used (HLD 6.3).
+- **The token:** 128 random bits (22 characters). Only `HMAC-SHA256(TOKEN_PEPPER, token)` is stored, so the
+  **ZIP is the only copy of the links**: keep it private, give it only to the printer, delete it after
+  printing. A lost or leaked ZIP cannot be downloaded again: call `revoke` on the job (its labels that were
+  never scanned stop verifying; scanned ones keep their history), then generate a new job.
+- **Print rules (built into the files):** error correction level M or higher, 4-module quiet zone, QR at
+  least `LABEL_QR_SIZE_MM` (default 20 mm). The serial is printed under the QR for support.
+- **The ZIP:** `codes.csv` (serial + link, for the printer's variable-data software), `labels/*.svg` at the
+  exact print size, optional `png/*.png`, `print_sheet.html` (all labels on A4: print at 100% or scan
+  straight from the screen) and `job.json`.
+- **Latency:** generation is synchronous. The QR encoding (about 5 ms per label) runs before the single
+  database round trip (`fn_create_code_job`: checks, serial range, job, codes and audit row in one
+  transaction), so no connection is held while it works; refused requests cost no QR work.
+  1000 labels answer in about 5 to 8 seconds (at most 2000 per request); split bigger print runs into
+  several jobs. The encoding uses the CPU of its worker process, so in production run uvicorn with
+  `--workers 2` or more: while one worker makes a big job, the others serve consumer scans at full speed.
+- The database re-checks the admin's current role, so a role taken away works at once, not 15 minutes later.
+- Refused: a batch that is recalled, closed or past its expiry date, an inactive product or brand.
+- Needs `20261219090000_create_code_job.sql`, `segno` (pure Python) and `VERIFY_BASE_URL` in `.env`.
+
+**Dummy labels to try with a phone:** `supabase/seed/dummy_data.sql` adds a demo brand, product and batch.
+
+```powershell
+.venv\Scripts\python scripts\dummy_labels.py --admin-id <your platform_admin_id> --quantity 10
+```
+
+It seeds the demo catalog, generates the labels through the same service as the API and writes them to
+`output/dummy_labels/` (git-ignored). Open `print_sheet.html` and scan the screen with a phone camera or
+Google Lens; send a link's token to `POST /scans/verify` to see the genuine result.
 
 ## Deploying
 

@@ -221,3 +221,6 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Label print files made by scripts/dummy_labels.py: they hold live QR tokens
+output/

@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import Depends
+from fastapi import Depends, Request
 
 from app.api.base_controller import BaseController
 from app.api.deps import provider
@@ -19,13 +19,14 @@ class DeviceController(BaseController):
             self.register,
             methods=["POST"],
             response_model=DeviceRegisterResponse,
-            responses={503: {"model": ErrorResponse}},
+            responses={429: {"model": ErrorResponse}, 503: {"model": ErrorResponse}},
         )
 
     def register(
         self,
         body: DeviceRegisterRequest,
+        request: Request,
         service: Annotated[DeviceService, Depends(provider.devices)],
     ) -> DeviceRegisterResponse:
         """Register the verify page's random device ID (or refresh it) and return its device_id."""
-        return service.register(body)
+        return service.register(body, self.request_context(request))

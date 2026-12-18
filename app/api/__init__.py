@@ -7,6 +7,7 @@ from fastapi import APIRouter
 
 from app.api.admin_alerts import AdminAlertsController
 from app.api.admin_auth import AdminAuthController
+from app.api.admin_code_jobs import AdminCodeJobsController
 from app.api.base_controller import BaseController
 from app.api.devices import DeviceController
 from app.api.health import HealthController
@@ -24,6 +25,7 @@ class ApiRouter:
             ScanController(),
             AdminAuthController(),
             AdminAlertsController(),
+            AdminCodeJobsController(),
         ]
         for controller in self.controllers:
             self.router.include_router(controller.router)

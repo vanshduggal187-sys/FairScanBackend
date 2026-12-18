@@ -1,0 +1,113 @@
+# Queries used by app/database/code_job_repository.py (QR label generation).
+
+create_job:
+  description: >
+    The whole generation step in ONE round trip: fn_create_code_job checks the admin, product,
+    batch and brand, takes the serial range, writes the job, one auth_codes row per token hash
+    (in array order) and the audit_logs row. result is CREATED or the reason nothing was written.
+    With an empty token_hashes it only checks and answers READY.
+  sql: |
+    SELECT out_result          AS result,
+           out_job_id          AS job_id,
+           out_job_reference   AS job_reference,
+           out_serial_prefix   AS serial_prefix,
+           out_serial_start_no AS serial_start_no,
+           out_quantity        AS quantity,
+           out_created_at      AS created_at,
+           out_brand_code      AS brand_code,
+           out_brand_name      AS brand_name,
+           out_sku             AS sku,
+           out_product_name    AS product_name,
+           out_batch_number    AS batch_number,
+           out_expiry_date     AS expiry_date
+    FROM public.fn_create_code_job(
+           p_admin_id      => :admin_id::uuid,
+           p_product_id    => :product_id::uuid,
+           p_batch_id      => :batch_id::uuid,
+           p_serial_prefix => :serial_prefix::varchar,
+           p_token_hashes  => :token_hashes::varchar[],
+           p_allowed_roles => :allowed_roles::varchar[],
+           p_timezone      => :timezone::text,
+           p_ip_address    => :ip_address::inet,
+           p_request_id    => :request_id::varchar)
+
+revoke_job:
+  description: >
+    Cancel a job whose print file was lost or leaked: in ONE statement, its labels that were never
+    genuinely scanned (ACTIVE or EXPIRED) become REVOKED, each with a code_status_history row, the job
+    becomes CANCELLED and the audit_logs row is written. Labels already CONSUMED keep their history.
+    Does nothing unless the admin is ACTIVE with an allowed role (checked here, not only in the token).
+    Repeating it is harmless: a CANCELLED job is left alone. The row lock on each label makes a scan
+    running at the same moment finish first.
+  sql: |
+    WITH admin AS (
+        SELECT platform_admin_id
+        FROM public.platform_admins
+        WHERE platform_admin_id = :admin_id
+          AND deleted_at IS NULL
+          AND status = 'ACTIVE'
+          AND role = ANY (:allowed_roles::varchar[])
+    ), existing AS (
+        SELECT job_id, brand_id, job_reference, status
+        FROM public.code_generation_jobs
+        WHERE job_id = :job_id
+    ), job AS (
+        UPDATE public.code_generation_jobs j
+           SET status = 'CANCELLED'  -- the reason goes to code_status_history and audit_logs, not error_message (failures only)
+          FROM existing e, admin a
+         WHERE j.job_id = e.job_id AND j.status <> 'CANCELLED'  -- j, not e: rechecked after a concurrent revoke
+        RETURNING j.job_id, j.brand_id, j.job_reference
+    ), target AS (
+        SELECT c.code_id, c.status
+        FROM public.auth_codes c JOIN job USING (job_id)
+        WHERE c.status IN ('ACTIVE', 'EXPIRED')
+        FOR UPDATE OF c
+    ), revoked AS (
+        UPDATE public.auth_codes c
+           SET status = 'REVOKED'
+          FROM target t
+         WHERE c.code_id = t.code_id
+        RETURNING c.code_id
+    ), history AS (
+        INSERT INTO public.code_status_history
+               (code_id, from_status, to_status, change_source, changed_by_platform_admin_id, reason)
+        SELECT t.code_id, t.status, 'REVOKED', 'PLATFORM_ADMIN', :admin_id::uuid, left(:reason::text, 500)
+        FROM target t
+    ), audit AS (
+        INSERT INTO public.audit_logs (actor_type, actor_id, brand_id, action, entity_type, entity_id,
+                                       new_values, ip_address, request_id)
+        SELECT 'PLATFORM_ADMIN', :admin_id::uuid, job.brand_id, 'code_job.revoke', 'code_generation_jobs',
+               job.job_id::text,
+               jsonb_build_object('job_reference', job.job_reference, 'reason', :reason::text,
+                                  'codes_revoked', (SELECT count(*) FROM revoked)),
+               :ip_address::inet, :request_id::varchar
+        FROM job
+    )
+    SELECT EXISTS (SELECT 1 FROM admin)    AS allowed,
+           EXISTS (SELECT 1 FROM existing) AS job_found,
+           (SELECT count(*) FROM revoked)::integer AS codes_revoked
+
+get_job:
+  description: One generation job with its product, batch and brand, for the admin panel. No tokens.
+  sql: |
+    SELECT j.job_id,
+           j.job_reference,
+           j.status,
+           j.quantity,
+           j.codes_generated,
+           j.serial_prefix,
+           j.serial_start_no,
+           j.requested_by,
+           j.created_at,
+           j.completed_at,
+           br.brand_code,
+           br.brand_name,
+           p.sku,
+           p.product_name,
+           b.batch_number,
+           b.expiry_date
+    FROM public.code_generation_jobs j
+    JOIN public.brands          br ON br.brand_id  = j.brand_id
+    JOIN public.products        p  ON p.product_id = j.product_id
+    JOIN public.product_batches b  ON b.batch_id   = j.batch_id
+    WHERE j.job_id = :job_id

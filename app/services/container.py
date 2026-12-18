@@ -6,10 +6,18 @@ reads services from here, so it never has to import app.database.
 """
 
 from app.core.config import Settings
-from app.core.security import AccessTokenIssuer, PasswordHasher, RefreshTokenCodec, TokenHasher
+from app.core.labels import QrLabelRenderer
+from app.core.security import (
+    AccessTokenIssuer,
+    LabelTokenGenerator,
+    PasswordHasher,
+    RefreshTokenCodec,
+    TokenHasher,
+)
 from app.database import (
     AdminAuthRepository,
     AlertRepository,
+    CodeJobRepository,
     Database,
     DeviceRepository,
     HealthRepository,
@@ -17,8 +25,11 @@ from app.database import (
 )
 from app.services.admin_auth_service import AdminAuthService
 from app.services.alert_service import AlertService
+from app.services.code_job_service import CodeJobService
 from app.services.device_service import DeviceService
 from app.services.health_service import HealthService
+from app.services.label_pack import LabelPackBuilder
+from app.services.rate_limiter import ClientNetwork, RateLimiter, ScanLimits
 from app.services.scan_response_builder import ScanResponseBuilder
 from app.services.scan_service import ScanService
 
@@ -26,11 +37,25 @@ from app.services.scan_service import ScanService
 class ServiceContainer:
     def __init__(self, db: Database, settings: Settings) -> None:
         self.health = HealthService(HealthRepository(db))
-        self.devices = DeviceService(DeviceRepository(db))
+        limiter = RateLimiter(max_keys=settings.rate_limit_max_keys)  # one per worker process, shared by its threads
+        network = ClientNetwork()
+        self.devices = DeviceService(
+            DeviceRepository(db), limiter, network, per_ip_per_minute=settings.device_register_limit_per_ip_per_minute
+        )
+        token_hasher = TokenHasher(settings.token_pepper.get_secret_value())  # labels and scans share it
         self.scans = ScanService(
             ScanRepository(db),
-            TokenHasher(settings.token_pepper.get_secret_value()),
+            token_hasher,
             ScanResponseBuilder(settings.expiry_timezone),
+            limiter,
+            network,
+            ScanLimits(
+                per_ip_per_minute=settings.scan_limit_per_ip_per_minute,
+                per_device_per_minute=settings.scan_limit_per_device_per_minute,
+                invalid_per_ip=settings.invalid_scan_limit_per_ip,
+                invalid_per_device=settings.invalid_scan_limit_per_device,
+                invalid_window_seconds=settings.invalid_scan_window_seconds,
+            ),
             expiry_timezone=settings.expiry_timezone,
         )
         self.admin_auth = AdminAuthService(
@@ -45,3 +70,14 @@ class ServiceContainer:
             signup_enabled=settings.admin_signup_enabled,
         )
         self.alerts = AlertService(AlertRepository(db))
+        renderer = QrLabelRenderer(qr_size_mm=settings.label_qr_size_mm)
+        self.code_jobs = CodeJobService(
+            CodeJobRepository(db),
+            LabelTokenGenerator(),
+            token_hasher,
+            renderer,
+            LabelPackBuilder(renderer, qr_size_mm=settings.label_qr_size_mm, timezone=settings.expiry_timezone),
+            verify_base_url=settings.verify_base_url,
+            max_quantity=settings.code_job_max_quantity,
+            timezone=settings.expiry_timezone,
+        )

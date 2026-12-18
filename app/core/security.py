@@ -26,6 +26,18 @@ class TokenHasher:
         return hmac.digest(self._key, token.encode("utf-8"), "sha256").hex()
 
 
+class LabelTokenGenerator:
+    """The secret inside each printed QR: 128 random bits as 22 URL-safe characters (HLD 6.1).
+
+    Only its hash is stored, so a token can never be recovered from the database.
+    """
+
+    TOKEN_BYTES = 16
+
+    def new_token(self) -> str:
+        return secrets.token_urlsafe(self.TOKEN_BYTES)
+
+
 class PasswordHasher:
     """password_hash = bcrypt(HMAC-SHA256(secret key, password)).
 
