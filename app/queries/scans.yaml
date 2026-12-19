@@ -12,7 +12,7 @@ verify_scan:
                    Approximate under a burst: requests running at the same moment count from their
                    own snapshot, so a few may pass the limit together (exactness would need a lock
                    and an extra round trip on every scan). A retry of a scan already answered (same
-                   idempotency_key on the same code) is never refused, so it still gets its original result.
+                   idempotency_key on the same code, known or not) is never refused, so it still gets its original result.
                    At the limit the scan is refused: fn_verify_scan does not run, the code is not
                    touched, one RATE_LIMITED scan_events row is written, and retry_after says when
                    the oldest counted wrong code leaves the window.
@@ -66,6 +66,14 @@ verify_scan:
                         FROM public.auth_codes ac
                         JOIN public.scan_events s ON s.code_id = ac.code_id
                         WHERE ac.token_hash = :token_hash
+                          AND s.scanned_at > now() - interval '24 hours'
+                          AND s.metadata ->> 'idempotency_key' = :metadata::jsonb ->> 'idempotency_key')
+                    -- ... also when that answer was "not recognised" (idx_scans_invalid_retry)
+                    AND NOT EXISTS (
+                        SELECT 1
+                        FROM public.scan_events s
+                        WHERE s.scan_result = 'INVALID_CODE'
+                          AND s.submitted_token_hash = :token_hash
                           AND s.scanned_at > now() - interval '24 hours'
                           AND s.metadata ->> 'idempotency_key' = :metadata::jsonb ->> 'idempotency_key')
                     ELSE false

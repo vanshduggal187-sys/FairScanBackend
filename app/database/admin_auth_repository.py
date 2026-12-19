@@ -41,13 +41,25 @@ class AdminAuthRepository(BaseRepository):
             raise RuntimeError("admin_auth.create_admin returned no row")
         return row
 
-    def find_for_login(self, email: str) -> dict[str, Any] | None:
-        return self._db.fetch_one("admin_auth.find_for_login", email=email)
+    def find_for_login(
+        self, *, email: str, ip_network: str | None, max_attempts: int, lock_seconds: int, known_seconds: int
+    ) -> dict[str, Any] | None:
+        """The account, with `is_locked` (for this client) and `lock_exempt`: whether the client's network
+        is one the owner logged in from lately and has wrong passwords left of its own."""
+        return self._db.fetch_one(
+            "admin_auth.find_for_login",
+            email=email,
+            ip_network=ip_network,
+            max_attempts=max_attempts,
+            lock_seconds=lock_seconds,
+            known_seconds=known_seconds,
+        )
 
     def record_failed_login(
         self,
         *,
         platform_admin_id: UUID | None,
+        lock_exempt: bool,
         max_attempts: int,
         lock_seconds: int,
         ip_address: IPv4Address | IPv6Address | None,
@@ -56,6 +68,7 @@ class AdminAuthRepository(BaseRepository):
         self._db.execute(
             "admin_auth.record_failed_login",
             platform_admin_id=platform_admin_id,
+            lock_exempt=lock_exempt,
             max_attempts=max_attempts,
             lock_seconds=lock_seconds,
             ip_address=ip_address,
@@ -67,6 +80,10 @@ class AdminAuthRepository(BaseRepository):
         *,
         platform_admin_id: UUID,
         password_hash: str,
+        lock_exempt: bool,
+        ip_network: str | None,
+        max_attempts: int,
+        lock_seconds: int,
         session_id: UUID,
         refresh_token_hash: str,
         session_seconds: int,
@@ -79,6 +96,10 @@ class AdminAuthRepository(BaseRepository):
             "admin_auth.start_session",
             platform_admin_id=platform_admin_id,
             password_hash=password_hash,
+            lock_exempt=lock_exempt,
+            ip_network=ip_network,
+            max_attempts=max_attempts,
+            lock_seconds=lock_seconds,
             session_id=session_id,
             refresh_token_hash=refresh_token_hash,
             session_seconds=session_seconds,

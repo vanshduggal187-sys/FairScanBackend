@@ -35,21 +35,41 @@ create_admin:
     FROM taken t LEFT JOIN admin a ON true
 
 find_for_login:
-  description: What the login check needs to know about the live account with this email.
+  description: >
+    What the login check needs to know about the live account with this email. lock_exempt: the client's
+    IP network is one the owner logged in from in the last known_seconds, and it sent fewer than
+    max_attempts wrong passwords for this account in the last lock_seconds. Such a client may log in
+    while the account is locked (is_locked is false for it), so a stranger who keeps locking the account
+    does not keep its owner out. Every other network is refused until the lock ends.
   sql: |
-    SELECT platform_admin_id,
-           password_hash,
-           status,
-           COALESCE(locked_until > now(), false) AS is_locked
-    FROM public.platform_admins
-    WHERE lower(email) = :email
-      AND deleted_at IS NULL
+    SELECT a.platform_admin_id,
+           a.password_hash,
+           a.status,
+           x.lock_exempt,
+           COALESCE(a.locked_until > now(), false) AND NOT x.lock_exempt AS is_locked
+    FROM public.platform_admins a
+    CROSS JOIN LATERAL (
+        SELECT EXISTS (
+                   SELECT 1 FROM public.user_sessions s
+                   WHERE s.platform_admin_id = a.platform_admin_id
+                     AND s.created_at > now() - make_interval(secs => :known_seconds)
+                     AND s.ip_address <<= :ip_network::cidr)
+               AND (
+                   SELECT count(*) FROM public.audit_logs l
+                   WHERE l.actor_id = a.platform_admin_id
+                     AND l.created_at > now() - make_interval(secs => :lock_seconds)
+                     AND l.action IN ('admin.login_failed', 'admin.locked')
+                     AND l.ip_address <<= :ip_network::cidr) < :max_attempts AS lock_exempt
+    ) x
+    WHERE lower(a.email) = :email
+      AND a.deleted_at IS NULL
 
 record_failed_login:
   description: >
     Count a wrong password and lock the account once max_attempts is reached. Does nothing
     while the account is locked or when platform_admin_id is NULL (unknown email). The first
-    failure after a lock has ended starts a new count.
+    failure after a lock has ended starts a new count. From a lock_exempt network (see find_for_login)
+    a failure during the lock is written to audit_logs, which is where that network's own count is read.
   sql: |
     WITH admin AS (
         UPDATE public.platform_admins
@@ -59,6 +79,12 @@ record_failed_login:
          WHERE platform_admin_id = :platform_admin_id::uuid
            AND (locked_until IS NULL OR locked_until <= now())
         RETURNING platform_admin_id, failed_login_count, locked_until
+    ), during_lock AS (
+        SELECT platform_admin_id, failed_login_count, locked_until
+        FROM public.platform_admins
+        WHERE platform_admin_id = :platform_admin_id::uuid
+          AND :lock_exempt::boolean
+          AND locked_until > now()
     )
     INSERT INTO public.audit_logs (actor_type, actor_id, action, entity_type, entity_id, new_values, ip_address, request_id)
     SELECT 'PLATFORM_ADMIN', platform_admin_id,
@@ -67,20 +93,35 @@ record_failed_login:
            jsonb_build_object('failed_login_count', failed_login_count, 'locked_until', locked_until),
            :ip_address::inet, :request_id::varchar
     FROM admin
+    UNION ALL
+    SELECT 'PLATFORM_ADMIN', platform_admin_id, 'admin.login_failed', 'platform_admins', platform_admin_id::text,
+           jsonb_build_object('failed_login_count', failed_login_count, 'locked_until', locked_until),
+           :ip_address::inet, :request_id::varchar
+    FROM during_lock
 
 start_session:
   description: >
     Finish a successful login: reset the failure count and open a session. Returns no row if
     the account was locked, disabled or given a new password since find_for_login read it.
+    A login from a lock_exempt network leaves a running lock in place for everyone else. Its wrong passwords
+    are counted again here: many logins sent together all read the same count in find_for_login.
   sql: |
     WITH admin AS (
         UPDATE public.platform_admins
-           SET failed_login_count = 0, locked_until = NULL, last_login_at = now()
+           SET failed_login_count = CASE WHEN locked_until > now() THEN failed_login_count ELSE 0 END,
+               locked_until = CASE WHEN locked_until > now() THEN locked_until END,
+               last_login_at = now()
          WHERE platform_admin_id = :platform_admin_id
            AND password_hash = :password_hash
            AND status = 'ACTIVE'
            AND deleted_at IS NULL
-           AND (locked_until IS NULL OR locked_until <= now())
+           AND (locked_until IS NULL OR locked_until <= now()
+                OR (:lock_exempt::boolean AND (
+                       SELECT count(*) FROM public.audit_logs l
+                       WHERE l.actor_id = :platform_admin_id
+                         AND l.created_at > now() - make_interval(secs => :lock_seconds)
+                         AND l.action IN ('admin.login_failed', 'admin.locked')
+                         AND l.ip_address <<= :ip_network::cidr) < :max_attempts))
         RETURNING platform_admin_id, first_name, last_name, email, phone, role, status, created_at
     ), session AS (
         INSERT INTO public.user_sessions

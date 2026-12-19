@@ -14,6 +14,7 @@ from app.schemas.admin_auth import AdminPrincipal
 from app.services import (
     AdminAuthService,
     AlertService,
+    BatchService,
     CodeJobService,
     CompanyService,
     DeviceService,
@@ -47,6 +48,9 @@ class ServiceProvider:
 
     def companies(self, request: Request) -> CompanyService:
         return request.app.state.services.companies
+
+    def batches(self, request: Request) -> BatchService:
+        return request.app.state.services.batches
 
     def current_admin(
         self,

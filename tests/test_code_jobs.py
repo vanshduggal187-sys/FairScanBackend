@@ -14,12 +14,14 @@ import segno
 from fastapi.testclient import TestClient
 
 from app.core.labels import QrLabelRenderer
-from app.core.security import AccessTokenIssuer, LabelTokenGenerator, PasswordHasher, RefreshTokenCodec, TokenHasher
+from app.core.security import AccessTokenIssuer, LabelTokenGenerator, TokenHasher
 from app.main import FairScanApplication
 from app.schemas.admin_auth import AdminPrincipal
 from app.schemas.code_jobs import CodeJobRequest
-from app.services import AdminAuthService, CodeJobService, RequestContext
+from app.services import CodeJobService, PageCursor, RequestContext
 from app.services.label_pack import LabelPackBuilder
+from app.services.label_pdf import LabelPdfBuilder, SheetPlanner
+from auth_factory import AdminAuthFactory
 
 KEY = "unit-test-jwt-secret-key-0123456789"
 PEPPER = "unit-test-token-pepper-0123456789abcdef"
@@ -47,9 +49,18 @@ class FakeCodeJobRepository:
         self.result = "CREATED"
         self.calls: list[dict[str, Any]] = []
         self.jobs: dict[UUID, dict[str, Any]] = {}
+        self.keys: dict[tuple[UUID, str], dict[str, Any]] = {}
 
     def create_job(self, **p: Any) -> dict[str, Any]:
         self.calls.append(p)
+        key = (p["admin_id"], p["idempotency_key"])
+        if p["idempotency_key"] and key in self.keys:
+            old = self.keys[key]
+            same = (old["product_id"], old["batch_id"]) == (p["product_id"], p["batch_id"])
+            same = same and p["serial_prefix"] in (None, old["serial_prefix"])
+            cancelled = self.jobs[old["job_id"]]["status"] == "CANCELLED"
+            return {"result": "KEY_REUSED" if not same else "ALREADY_CANCELLED" if cancelled else "ALREADY_CREATED"} | {
+                k: old[k] for k in ("job_id", "job_reference", "quantity")}
         if not p["token_hashes"]:  # check only
             return {"result": "READY" if self.result == "CREATED" else self.result}
         job_id = uuid4()
@@ -60,7 +71,17 @@ class FakeCodeJobRepository:
                "batch_number": "B-7", "expiry_date": date(2027, 12, 31)}
         self.jobs[job_id] = row | {"status": "COMPLETED", "codes_generated": row["quantity"],
                                    "requested_by": p["admin_id"], "completed_at": row["created_at"]}
+        if p["idempotency_key"]:
+            self.keys[key] = row | {"product_id": p["product_id"], "batch_id": p["batch_id"]}
         return row
+
+    def list_jobs(self, **p: Any) -> list[dict[str, Any]]:
+        self.calls.append(p)
+        rows = sorted(self.jobs.values(), key=lambda j: (j["created_at"], j["job_id"]), reverse=True)
+        rows = [r for r in rows if p["status"] in (None, r["status"]) and p["requested_by"] in (None, r["requested_by"])]
+        if p["before_created_at"] is not None:
+            rows = [r for r in rows if (r["created_at"], r["job_id"]) < (p["before_created_at"], p["before_job_id"])]
+        return [{k: v for k, v in r.items() if k != "result"} for r in rows[: p["row_limit"]]]
 
     def get_job(self, job_id: UUID) -> dict[str, Any] | None:
         return self.jobs.get(job_id)
@@ -77,13 +98,12 @@ class Harness:
         self.hasher = TokenHasher(PEPPER)
         renderer = QrLabelRenderer(qr_size_mm=20)
         self.code_jobs = CodeJobService(
-            self.repo, LabelTokenGenerator(), self.hasher, renderer,  # type: ignore[arg-type]
+            self.repo, PageCursor(), LabelTokenGenerator(), self.hasher, renderer,  # type: ignore[arg-type]
             LabelPackBuilder(renderer, qr_size_mm=20),
+            LabelPdfBuilder(renderer, SheetPlanner(), timezone="Asia/Kolkata"),
             verify_base_url=BASE, max_quantity=max_quantity, timezone="Asia/Kolkata")
         self.tokens = AccessTokenIssuer(KEY, lifetime_seconds=900)
-        self.admin_auth = AdminAuthService(
-            None, PasswordHasher("unit-test-password-secret-0123456789", rounds=4),  # type: ignore[arg-type]
-            self.tokens, RefreshTokenCodec(KEY), email_domain="fairscans.com", signup_enabled=True)
+        self.admin_auth = AdminAuthFactory().build(KEY, tokens=self.tokens)
         app = FairScanApplication().build()
         app.state.services = self
         self.client = TestClient(app, raise_server_exceptions=False)
@@ -345,14 +365,112 @@ def test_revoke_refusals(api: Harness) -> None:
 def test_service_builds_links_from_the_setting_without_a_double_slash() -> None:
     renderer = QrLabelRenderer(qr_size_mm=20)
     repo = FakeCodeJobRepository()
-    service = CodeJobService(repo, LabelTokenGenerator(), TokenHasher(PEPPER), renderer,  # type: ignore[arg-type]
-                             LabelPackBuilder(renderer, qr_size_mm=20), verify_base_url=BASE + "/",
+    service = CodeJobService(repo, PageCursor(), LabelTokenGenerator(), TokenHasher(PEPPER), renderer,  # type: ignore[arg-type]
+                             LabelPackBuilder(renderer, qr_size_mm=20),
+                             LabelPdfBuilder(renderer, SheetPlanner(), timezone="UTC"), verify_base_url=BASE + "/",
                              max_quantity=5, timezone="UTC")
     pack = service.create(CodeJobRequest(product_id=uuid4(), batch_id=uuid4(), quantity=1),
                           AdminPrincipal(platform_admin_id=uuid4(), session_id=uuid4(), role="SUPER_ADMIN"),
                           RequestContext())
     link = unzip(pack.content)["codes.csv"].decode().splitlines()[1].split(",")[1]
     assert LINK.match(link)
+
+
+# ---- a lost response: the job is found again, and a retry makes no second one ----------------------
+
+KEY_HEADER = {"Idempotency-Key": "print-request-0001"}
+
+
+def test_a_repeated_request_makes_no_second_job(api: Harness) -> None:
+    headers, request = api.headers() | KEY_HEADER, body(quantity=2)
+    first = api.client.post(URL, json=request, headers=headers)
+    assert first.status_code == 201
+    again = api.client.post(URL, json=request, headers=headers)
+    assert (again.status_code, again.json()["error"]["code"]) == (409, "CODE_JOB_ALREADY_CREATED")
+    assert first.headers["x-job-reference"] in again.json()["error"]["message"]
+    assert len(api.repo.jobs) == 1
+    other_key = api.client.post(URL, json=request, headers=headers | {"Idempotency-Key": "print-request-0002"})
+    other_admin = api.client.post(URL, json=request, headers=api.headers() | KEY_HEADER)
+    no_key = [api.client.post(URL, json=request, headers=api.headers()) for _ in range(2)]
+    assert [r.status_code for r in (other_key, other_admin, *no_key)] == [201] * 4
+    assert "result" not in again.text and len(api.repo.jobs) == 5
+
+
+@pytest.mark.parametrize("change", [
+    {"batch_id": str(uuid4())}, {"product_id": str(uuid4())}, {"quantity": 3}, {"quantity": 120},
+    {"serial_prefix": "OTHER-"},
+])
+def test_a_key_kept_for_other_labels_never_says_to_revoke_the_good_job(change: dict[str, Any]) -> None:
+    api = Harness(max_quantity=200)
+    headers, request = api.headers() | KEY_HEADER, body(quantity=2)
+    assert api.client.post(URL, json=request, headers=headers).status_code == 201
+    res = api.client.post(URL, json=request | change, headers=headers)
+    assert (res.status_code, res.json()["error"]["code"]) == (409, "IDEMPOTENCY_KEY_REUSED")
+    assert "revoke" not in res.json()["error"]["message"] and len(api.repo.jobs) == 1
+    fresh = api.client.post(URL, json=request | change, headers=headers | {"Idempotency-Key": "print-request-0002"})
+    assert fresh.status_code == 201
+
+
+def test_the_key_of_a_cancelled_job_asks_for_a_new_key(api: Harness) -> None:
+    headers, request = api.headers() | KEY_HEADER, body(quantity=2)
+    job_id = api.client.post(URL, json=request, headers=headers).headers["x-job-id"]
+    api.repo.jobs[UUID(job_id)]["status"] = "CANCELLED"
+    res = api.client.post(URL, json=request, headers=headers)
+    assert (res.status_code, res.json()["error"]["code"]) == (409, "CODE_JOB_CANCELLED")
+    assert "new Idempotency-Key" in res.json()["error"]["message"] and "revoke" not in res.json()["error"]["message"]
+
+
+def test_a_repeated_big_request_is_refused_before_its_qr_work() -> None:
+    api = Harness(max_quantity=200)
+    headers, request = api.headers() | KEY_HEADER, body(quantity=150)
+    assert api.client.post(URL, json=request, headers=headers).status_code == 201
+    api.repo.calls.clear()
+    assert api.client.post(URL, json=request, headers=headers).status_code == 409
+    assert [len(c["token_hashes"]) for c in api.repo.calls] == [0]  # only the check, no labels drawn
+
+
+def test_a_refused_request_does_not_use_up_its_key(api: Harness) -> None:
+    headers = api.headers() | KEY_HEADER
+    api.repo.result = "BATCH_EXPIRED"
+    assert api.client.post(URL, json=body(), headers=headers).status_code == 409
+    api.repo.result = "CREATED"
+    api.repo.keys.clear()
+    assert api.client.post(URL, json=body(), headers=headers).status_code == 201
+
+
+@pytest.mark.parametrize("key", ["", "short", "x" * 65, "has spaces in the key", "quote'; DROP TABLE x"])
+def test_a_bad_key_is_422(api: Harness, key: str) -> None:
+    res = api.client.post(URL, json=body(), headers=api.headers() | {"Idempotency-Key": key})
+    assert res.status_code == 422 and api.repo.calls == []
+
+
+def test_lists_jobs_newest_first_without_tokens(api: Harness) -> None:
+    references = [api.post(body(quantity=1)).headers["x-job-id"] for _ in range(5)]
+    seen, cursor = [], None
+    for _ in range(5):
+        res = api.client.get(URL, params={"limit": 2} | ({"cursor": cursor} if cursor else {}), headers=api.headers("VIEWER"))
+        assert res.status_code == 200, res.text
+        assert res.headers["cache-control"] == "no-store" and "token" not in res.text
+        seen += [job["job_id"] for job in res.json()["items"]]
+        cursor = res.json()["next_cursor"]
+        if cursor is None:
+            break
+    assert sorted(seen) == sorted(references) and len(seen) == 5
+    one = api.client.get(f"{URL}/{seen[0]}", headers=api.headers()).json()
+    assert api.client.get(URL, headers=api.headers()).json()["items"][0] == one  # the same shape as GET /{job_id}
+
+
+def test_job_list_filters_and_refusals(api: Harness) -> None:
+    ids = {name: str(uuid4()) for name in ("brand_id", "product_id", "batch_id", "requested_by")}
+    res = api.client.get(URL, params=ids | {"status": "CANCELLED"}, headers=api.headers())
+    assert res.status_code == 200 and res.json() == {"items": [], "next_cursor": None}
+    assert {k: str(api.repo.calls[-1][k]) for k in ids} == ids and api.repo.calls[-1]["status"] == "CANCELLED"
+    calls = len(api.repo.calls)
+    for wrong in ({"batch_id": "nope"}, {"status": "DONE"}, {"limit": 0}, {"limit": 101}, {"q": "x"}):
+        assert api.client.get(URL, params=wrong, headers=api.headers()).status_code == 422, wrong
+    broken = api.client.get(URL, params={"cursor": "garbage"}, headers=api.headers())
+    assert broken.status_code == 422 and broken.json()["error"]["code"] == "INVALID_CURSOR"
+    assert api.client.get(URL).status_code == 401 and len(api.repo.calls) == calls
 
 
 def test_segno_is_the_pinned_version() -> None:

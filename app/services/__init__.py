@@ -6,6 +6,7 @@ ServiceContainer builds them all once at startup and the api reads them from it.
 
 from app.services.admin_auth_service import AdminAuthService
 from app.services.alert_service import AlertService
+from app.services.batch_service import BatchService
 from app.services.code_job_service import CodeJobService
 from app.services.company_service import CompanyService
 from app.services.container import ServiceContainer
@@ -20,6 +21,7 @@ from app.services.scan_service import ScanService
 __all__ = [
     "AdminAuthService",
     "AlertService",
+    "BatchService",
     "CodeJobService",
     "CompanyService",
     "DeviceBlockedError",

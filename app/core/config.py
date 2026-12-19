@@ -124,6 +124,12 @@ class Settings(BaseSettings):
     scan_limit_per_ip_per_minute: int = Field(default=60, ge=1, le=10000)
     scan_limit_per_device_per_minute: int = Field(default=20, ge=1, le=10000)
     device_register_limit_per_ip_per_minute: int = Field(default=20, ge=1, le=10000)
+    # The same layer for the admin endpoints anyone can call: POST /admin/auth/signup, login and refresh.
+    # A login or signup costs about 0.2 s of CPU (bcrypt), so these are tight; one office behind one
+    # IP shares them.
+    admin_signup_limit_per_ip_per_minute: int = Field(default=5, ge=1, le=10000)
+    admin_login_limit_per_ip_per_minute: int = Field(default=10, ge=1, le=10000)
+    admin_refresh_limit_per_ip_per_minute: int = Field(default=60, ge=1, le=10000)
     rate_limit_max_keys: int = Field(default=100_000, ge=1000, le=10_000_000)
     # Layer 2, in the database, shared by every worker: after this many wrong QR codes (INVALID_CODE)
     # within the window, the IP network / device may not verify until the oldest one leaves the window.

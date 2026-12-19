@@ -1,0 +1,80 @@
+# Queries used by app/database/batch_repository.py (a product's manufacturing batches, for the admin panel).
+
+list_batches:
+  description: >
+    One product's batches newest first, optionally one status. Keyset paging: the page starts after
+    (before_created_at, before_batch_id), with one row more than the page size to know whether a next
+    page exists. No row at all: the brand does not exist (or is deleted). One row with
+    found_product_id NULL: the brand has no such product. One row with batch_id NULL: the product
+    exists and has no batch on this page.
+  sql: |
+    WITH parent AS (
+        SELECT p.product_id AS found_product_id
+        FROM public.brands br
+        LEFT JOIN public.products p
+               ON p.brand_id = br.brand_id AND p.product_id = :product_id::uuid AND p.deleted_at IS NULL
+        WHERE br.brand_id = :brand_id::uuid AND br.deleted_at IS NULL
+    ), page AS (
+        SELECT b.batch_id, b.product_id, b.batch_number, b.manufacturing_date, b.expiry_date,
+               b.manufacturing_location, b.status, b.recall_reason, b.created_at
+        FROM parent
+        JOIN public.product_batches b ON b.product_id = parent.found_product_id
+        WHERE b.deleted_at IS NULL
+          AND (:status::varchar IS NULL OR b.status = :status::varchar)
+          AND (:before_created_at::timestamptz IS NULL
+               OR (b.created_at, b.batch_id) < (:before_created_at::timestamptz, :before_batch_id::uuid))
+        ORDER BY b.created_at DESC, b.batch_id DESC
+        LIMIT :row_limit
+    )
+    SELECT parent.found_product_id, pg.*
+    FROM parent
+    LEFT JOIN page pg ON true
+    ORDER BY pg.created_at DESC, pg.batch_id DESC
+
+create_batch:
+  description: >
+    Adds a batch (status ACTIVE) and its audit_logs row in ONE statement, so both are saved or neither.
+    Always returns one row. allowed: the admin is ACTIVE with an allowed role now, not only in the
+    token. brand_found / product_found: the product exists and belongs to the brand. batch_id NULL
+    with all three true: this product already used the batch number (a removed batch keeps its number,
+    and two requests at the same moment cannot both get it).
+  sql: |
+    WITH admin AS (
+        SELECT platform_admin_id
+        FROM public.platform_admins
+        WHERE platform_admin_id = :admin_id::uuid
+          AND deleted_at IS NULL
+          AND status = 'ACTIVE'
+          AND role = ANY (:allowed_roles::varchar[])
+    ), brand AS (
+        SELECT brand_id FROM public.brands
+        WHERE brand_id = :brand_id::uuid AND deleted_at IS NULL
+    ), product AS (
+        SELECT p.product_id, p.brand_id
+        FROM public.products p JOIN brand USING (brand_id)
+        WHERE p.product_id = :product_id::uuid AND p.deleted_at IS NULL
+    ), created AS (
+        INSERT INTO public.product_batches (product_id, batch_number, manufacturing_date, expiry_date,
+                                            manufacturing_location)
+        SELECT product.product_id, :batch_number::varchar, :manufacturing_date::date, :expiry_date::date,
+               :manufacturing_location::varchar
+        FROM product CROSS JOIN admin
+        ON CONFLICT (product_id, batch_number) DO NOTHING
+        RETURNING batch_id, product_id, batch_number, manufacturing_date, expiry_date,
+                  manufacturing_location, status, recall_reason, created_at
+    ), audit AS (
+        INSERT INTO public.audit_logs (actor_type, actor_id, brand_id, action, entity_type, entity_id,
+                                       new_values, ip_address, request_id)
+        SELECT 'PLATFORM_ADMIN', :admin_id::uuid, product.brand_id, 'batch.create', 'product_batches',
+               c.batch_id::text,
+               jsonb_build_object('product_id', c.product_id, 'batch_number', c.batch_number,
+                                  'manufacturing_date', c.manufacturing_date, 'expiry_date', c.expiry_date,
+                                  'manufacturing_location', c.manufacturing_location, 'status', c.status),
+               :ip_address::inet, :request_id::varchar
+        FROM created c CROSS JOIN product
+    )
+    SELECT checks.*, c.*
+    FROM (SELECT EXISTS (SELECT 1 FROM admin)   AS allowed,
+                 EXISTS (SELECT 1 FROM brand)   AS brand_found,
+                 EXISTS (SELECT 1 FROM product) AS product_found) checks
+    LEFT JOIN created c ON true

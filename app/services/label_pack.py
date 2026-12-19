@@ -32,6 +32,7 @@ class LabelPack:
     job_reference: str
     filename: str
     content: bytes
+    media_type: str
 
 
 class ZipFolder:
@@ -96,6 +97,7 @@ class LabelPackBuilder:
             job_reference=reference,
             filename=f"{reference}.zip",
             content=out.getvalue(),
+            media_type="application/zip",
         )
 
     def _csv(self, labels: list[PrintedLabel]) -> str:

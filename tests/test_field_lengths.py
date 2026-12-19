@@ -30,13 +30,17 @@ SAVED_IN = {
     "DeviceRegisterRequest.device_fingerprint": ["consumer_devices.device_fingerprint"],
     "DeviceRegisterRequest.device_model": ["consumer_devices.device_model"],
     "DeviceRegisterRequest.app_version": ["consumer_devices.app_version"],
+    "LabelPdfRequest.serial_prefix": ["code_generation_jobs.serial_prefix"],
     "CodeJobRequest.serial_prefix": ["code_generation_jobs.serial_prefix"],  # + 10 digits in auth_codes.code_serial
+    "BatchCreateRequest.batch_number": ["product_batches.batch_number"],
+    "BatchCreateRequest.manufacturing_location": ["product_batches.manufacturing_location"],
+    "header.Idempotency-Key": ["code_generation_jobs.idempotency_key"],  # for a scan: inside jsonb metadata
     "CodeJobRevokeRequest.reason": ["code_status_history.reason"],  # also code_generation_jobs.error_message (text)
 }
 # only compared, or saved as a hash of fixed length, or inside a jsonb column
 NOT_SAVED = {
     "AdminSignupRequest.password", "AdminLoginRequest.email", "AdminLoginRequest.password",
-    "AdminRefreshRequest.refresh_token", "VerifyRequest.token", "header.Idempotency-Key",
+    "AdminRefreshRequest.refresh_token", "VerifyRequest.token",
     "query.cursor", "query.q",
 }
 
@@ -81,7 +85,7 @@ class ApiFields:
         for option in rules.get("anyOf", [rules]):
             if "$ref" in option:
                 self._add_model(found, option)
-            elif option.get("type") == "string" and "enum" not in option and option.get("format") != "uuid":
+            elif option.get("type") == "string" and "enum" not in option and option.get("format") not in {"uuid", "date"}:
                 found[name] = option.get("maxLength")
 
 

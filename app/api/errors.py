@@ -46,7 +46,8 @@ class ErrorHandlers:
         if not isinstance(exc, ServiceError):  # registered only for ServiceError
             raise exc
         headers = {"Retry-After": str(exc.retry_after)} if exc.retry_after is not None else None
-        return self._response(exc.status_code, exc.code, exc.message, headers=headers)
+        fields = [FieldError(field=field, message=message) for field, message in exc.fields] or None
+        return self._response(exc.status_code, exc.code, exc.message, fields=fields, headers=headers)
 
     def validation_error(self, request: Request, exc: Exception) -> JSONResponse:
         """422 that names each wrong field. The rejected values are left out: one may be a password."""

@@ -17,6 +17,7 @@ from app.core.security import (
 from app.database import (
     AdminAuthRepository,
     AlertRepository,
+    BatchRepository,
     CodeJobRepository,
     CompanyRepository,
     Database,
@@ -26,13 +27,15 @@ from app.database import (
 )
 from app.services.admin_auth_service import AdminAuthService
 from app.services.alert_service import AlertService
+from app.services.batch_service import BatchService
 from app.services.code_job_service import CodeJobService
 from app.services.company_service import CompanyService
 from app.services.device_service import DeviceService
 from app.services.health_service import HealthService
 from app.services.label_pack import LabelPackBuilder
+from app.services.label_pdf import LabelPdfBuilder, SheetPlanner
 from app.services.page_cursor import PageCursor
-from app.services.rate_limiter import ClientNetwork, RateLimiter, ScanLimits
+from app.services.rate_limiter import AuthLimits, ClientNetwork, RateLimiter, ScanLimits
 from app.services.scan_response_builder import ScanResponseBuilder
 from app.services.scan_service import ScanService
 
@@ -69,19 +72,29 @@ class ServiceContainer:
                 lifetime_seconds=settings.access_token_minutes * 60,
             ),
             RefreshTokenCodec(settings.jwt_secret_key.get_secret_value()),
+            limiter,
+            network,
+            AuthLimits(
+                signup_per_minute=settings.admin_signup_limit_per_ip_per_minute,
+                login_per_minute=settings.admin_login_limit_per_ip_per_minute,
+                refresh_per_minute=settings.admin_refresh_limit_per_ip_per_minute,
+            ),
             email_domain=settings.admin_email_domain,
             signup_enabled=settings.admin_signup_enabled,
         )
         cursor = PageCursor()  # list pages of the admin panel
         self.alerts = AlertService(AlertRepository(db), cursor)
         self.companies = CompanyService(CompanyRepository(db), cursor)
+        self.batches = BatchService(BatchRepository(db), cursor, expiry_timezone=settings.expiry_timezone)
         renderer = QrLabelRenderer(qr_size_mm=settings.label_qr_size_mm)
         self.code_jobs = CodeJobService(
             CodeJobRepository(db),
+            cursor,
             LabelTokenGenerator(),
             token_hasher,
             renderer,
             LabelPackBuilder(renderer, qr_size_mm=settings.label_qr_size_mm, timezone=settings.expiry_timezone),
+            LabelPdfBuilder(renderer, SheetPlanner(), timezone=settings.expiry_timezone),
             verify_base_url=settings.verify_base_url,
             max_quantity=settings.code_job_max_quantity,
             timezone=settings.expiry_timezone,

@@ -7,6 +7,7 @@ from fastapi import APIRouter
 
 from app.api.admin_alerts import AdminAlertsController
 from app.api.admin_auth import AdminAuthController
+from app.api.admin_batches import AdminBatchesController
 from app.api.admin_code_jobs import AdminCodeJobsController
 from app.api.admin_companies import AdminCompaniesController
 from app.api.base_controller import BaseController
@@ -28,6 +29,7 @@ class ApiRouter:
             AdminAlertsController(),
             AdminCodeJobsController(),
             AdminCompaniesController(),
+            AdminBatchesController(),
         ]
         for controller in self.controllers:
             self.router.include_router(controller.router)

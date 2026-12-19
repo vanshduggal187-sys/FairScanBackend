@@ -2,12 +2,39 @@
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from pathlib import Path
 
 from app.database import Database
 
 
 class RollbackSignal(Exception):
     pass
+
+
+class PendingMigrations:
+    """Runs the newest migrations inside the test's transaction while they are not live yet, so they are
+    checked before they are applied (and rolled back with the test). Does nothing once they are live."""
+
+    def __init__(self, db: Database) -> None:
+        self._db = db
+        self._folder = Path(__file__).resolve().parents[1] / "supabase/migrations"
+        self._is_live = {
+            "20261219150000_group_label_alerts.sql":
+                "SELECT bool_or(strpos(prosrc, 'last_scan_result') > 0) AS live FROM pg_proc WHERE proname = 'fn_verify_scan'",
+            "20261219151000_code_job_key_reuse.sql":
+                "SELECT bool_or(strpos(prosrc, 'KEY_REUSED') > 0) AS live FROM pg_proc WHERE proname = 'fn_create_code_job'",
+        }
+
+    def apply(self) -> list[str]:
+        applied = []
+        with self._db.acquire() as conn:
+            for name, check in self._is_live.items():
+                row = conn.execute(check).fetchone()
+                if row and not row["live"]:
+                    conn.execute("SET LOCAL lock_timeout = '10s'")
+                    conn.execute((self._folder / name).read_text(encoding="utf-8"))
+                    applied.append(name)
+        return applied
 
 
 class RolledBack:
@@ -20,6 +47,7 @@ class RolledBack:
     def run(self) -> Iterator[None]:
         try:
             with self._db.transaction():
+                PendingMigrations(self._db).apply()
                 yield
                 raise RollbackSignal
         except RollbackSignal:

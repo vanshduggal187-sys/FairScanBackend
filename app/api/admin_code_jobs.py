@@ -1,14 +1,23 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import Depends, Request, Response
+from fastapi import Depends, Header, Query, Request, Response
 
 from app.api.base_controller import BaseController
 from app.api.deps import provider
 from app.schemas.admin_auth import AdminPrincipal
-from app.schemas.code_jobs import CodeJobInfo, CodeJobRequest, CodeJobRevokeRequest, CodeJobRevokeResponse
+from app.schemas.code_jobs import (
+    CodeJobInfo,
+    CodeJobListQuery,
+    CodeJobListResponse,
+    CodeJobRequest,
+    CodeJobRevokeRequest,
+    CodeJobRevokeResponse,
+    LabelPdfRequest,
+)
 from app.schemas.common import ErrorResponse
 from app.services import CodeJobService
+from app.services.label_pack import LabelPack
 
 
 class AdminCodeJobsController(BaseController):
@@ -23,9 +32,29 @@ class AdminCodeJobsController(BaseController):
             status_code=201,
             response_class=Response,
             responses={
-                201: {"content": {"application/zip": {}}, "description": "The print file (ZIP), sent only once."},
+                201: {"content": {"application/zip": {}, "application/pdf": {}},
+                      "description": "The print file (ZIP, or PDF when the Accept header names it), sent only once."},
                 **self._errors(401, 403, 404, 409, 422, 500, 503),
             },
+        )
+        for path, endpoint in (("/view", self.view_pdf), ("/download", self.download_pdf)):
+            self.router.add_api_route(
+                path,
+                endpoint,
+                methods=["POST"],
+                status_code=201,
+                response_class=Response,
+                responses={
+                    201: {"content": {"application/pdf": {}}, "description": "Every label in one PDF, sent only once."},
+                    **self._errors(401, 403, 404, 409, 422, 500, 503),
+                },
+            )
+        self.router.add_api_route(
+            "",
+            self.list_jobs,
+            methods=["GET"],
+            response_model=CodeJobListResponse,
+            responses=self._errors(401, 422, 500, 503),
         )
         self.router.add_api_route(
             "/{job_id}",
@@ -48,25 +77,94 @@ class AdminCodeJobsController(BaseController):
         request: Request,
         admin: Annotated[AdminPrincipal, Depends(provider.current_admin)],
         service: Annotated[CodeJobService, Depends(provider.code_jobs)],
+        idempotency_key: Annotated[
+            str | None, Header(alias="Idempotency-Key", min_length=16, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
+        ] = None,
     ) -> Response:
-        """Generate QR labels for a product batch and download their print file (ZIP).
+        """Generate QR labels for a product batch and download their print file: a ZIP for print shops, or
+        one PDF when the Accept header names application/pdf.
 
         Needs a SUPER_ADMIN or OPERATIONS access token. Each QR holds only
         `<VERIFY_BASE_URL>/v/<token>`, so phone cameras, Google Lens and scanner apps open the
-        verify page. The ZIP is the only copy of the tokens: it cannot be downloaded again.
+        verify page. The file is the only copy of the tokens: it cannot be downloaded again.
+
+        Send an Idempotency-Key (a random value such as a UUID, made once per print request and sent
+        again on a retry): if the first answer was lost, the retry gets 409 CODE_JOB_ALREADY_CREATED
+        naming the job instead of making the labels twice. A key used for other labels gets 409
+        IDEMPOTENCY_KEY_REUSED, and the key of a job revoked since gets 409 CODE_JOB_CANCELLED.
         """
-        pack = service.create(body, admin, self.request_context(request))
+        context = self.request_context(request)
+        if "application/pdf" in request.headers.get("accept", "").lower():
+            pdf_request = LabelPdfRequest(**body.model_dump(exclude={"include_png"}, exclude_none=True))
+            return self._file(service.create_pdf(pdf_request, admin, context, idempotency_key=idempotency_key), "attachment")
+        return self._file(service.create(body, admin, context, idempotency_key=idempotency_key), "attachment")
+
+    def view_pdf(
+        self,
+        body: LabelPdfRequest,
+        request: Request,
+        admin: Annotated[AdminPrincipal, Depends(provider.current_admin)],
+        service: Annotated[CodeJobService, Depends(provider.code_jobs)],
+        idempotency_key: Annotated[
+            str | None, Header(alias="Idempotency-Key", min_length=16, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
+        ] = None,
+    ) -> Response:
+        """Generate QR labels and open them: one PDF a browser shows in its viewer, ready to print.
+
+        Needs SUPER_ADMIN or OPERATIONS. Every call makes a NEW set of labels, and the PDF is their only
+        copy: to save what is on the screen, save this same PDF instead of calling /download.
+        Send an Idempotency-Key made once per click, so a retry cannot make the labels twice.
+        """
+        return self._file(
+            service.create_pdf(body, admin, self.request_context(request), idempotency_key=idempotency_key), "inline"
+        )
+
+    def download_pdf(
+        self,
+        body: LabelPdfRequest,
+        request: Request,
+        admin: Annotated[AdminPrincipal, Depends(provider.current_admin)],
+        service: Annotated[CodeJobService, Depends(provider.code_jobs)],
+        idempotency_key: Annotated[
+            str | None, Header(alias="Idempotency-Key", min_length=16, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
+        ] = None,
+    ) -> Response:
+        """Generate QR labels and save them: the same PDF as /view, sent as a file named after the job.
+
+        Needs SUPER_ADMIN or OPERATIONS. Every call makes a NEW set of labels.
+        Send an Idempotency-Key made once per click, so a retry cannot make the labels twice.
+        """
+        return self._file(
+            service.create_pdf(body, admin, self.request_context(request), idempotency_key=idempotency_key), "attachment"
+        )
+
+    def _file(self, pack: LabelPack, disposition: str) -> Response:
         return Response(
             content=pack.content,
             status_code=201,
-            media_type="application/zip",
+            media_type=pack.media_type,
             headers={
-                "Content-Disposition": f'attachment; filename="{pack.filename}"',
+                "Content-Disposition": f'{disposition}; filename="{pack.filename}"',
                 "Cache-Control": "no-store",  # holds live label tokens: no browser or proxy may keep a copy
+                "X-Content-Type-Options": "nosniff",
                 "X-Job-Id": pack.job_id,
                 "X-Job-Reference": pack.job_reference,
             },
         )
+
+    def list_jobs(
+        self,
+        query: Annotated[CodeJobListQuery, Query()],
+        response: Response,
+        admin: Annotated[AdminPrincipal, Depends(provider.current_admin)],
+        service: Annotated[CodeJobService, Depends(provider.code_jobs)],
+    ) -> CodeJobListResponse:
+        """Generation jobs, newest first. Any admin may read them; they never hold tokens.
+
+        Filter with `brand_id`, `product_id`, `batch_id`, `requested_by` and `status`, page with `cursor`.
+        """
+        response.headers["Cache-Control"] = "no-store"
+        return service.list_jobs(query)
 
     def get(
         self,

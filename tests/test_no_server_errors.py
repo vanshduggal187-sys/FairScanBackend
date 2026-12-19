@@ -6,6 +6,7 @@ unavailable: a request that reaches it answers 503, anything that breaks before 
 """
 
 import json
+import re
 from collections.abc import Iterator
 from typing import Any
 from uuid import uuid4
@@ -58,6 +59,12 @@ VALID_BODIES: dict[str, dict[str, Any]] = {
     "/api/v1/admin/auth/logout": {"refresh_token": "a.b.c"},
     "/api/v1/admin/code-jobs": {"product_id": str(uuid4()), "batch_id": str(uuid4()), "quantity": 2,
                                 "serial_prefix": "ABC-", "include_png": False},
+    "/api/v1/admin/companies/{brand_id}/products/{product_id}/batches": {
+        "batch_number": "SAF-2611-A", "manufacturing_date": "2026-11-01", "expiry_date": "2028-10-31",
+        "manufacturing_location": "Pampore"},
+    "/api/v1/admin/code-jobs/view": {"product_id": str(uuid4()), "batch_id": str(uuid4()), "quantity": 2,
+                                     "serial_prefix": "ABC-", "layout": "ROLL"},
+    "/api/v1/admin/code-jobs/download": {"product_id": str(uuid4()), "batch_id": str(uuid4()), "quantity": 2},
     "/api/v1/admin/code-jobs/{job_id}/revoke": {"reason": "print file lost"},
 }
 RAW_BODIES = [b"", b"{", b"null", b"[]", b'"x"', b"\xff\xfe", b'{"a":' * 3000 + b"1" + b"}" * 3000,
@@ -82,7 +89,7 @@ class RouteFuzzer:
         for method in sorted(route.methods):
             path_values = (str(uuid4()), "not-a-uuid", "%00", "x" * 5000) if "{" in route.path else ("",)
             for path_value in path_values:
-                url = route.path.replace("{job_id}", path_value).replace("{brand_id}", path_value)
+                url = re.sub(r"\{\w+\}", lambda _: path_value, route.path)
                 for headers in ({}, self.admin, {"Authorization": "Bearer " + "x" * 10_000},
                                 {"Idempotency-Key": "k" * 5000, "X-Request-ID": "r" * 5000}):
                     yield method, url, {"headers": headers}

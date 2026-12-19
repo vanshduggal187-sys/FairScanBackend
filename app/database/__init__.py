@@ -8,6 +8,7 @@ SQL comes from the YAML files in app/queries (loaded by QueryLoader).
 from app.database.admin_auth_repository import AdminAuthRepository
 from app.database.alert_repository import AlertRepository
 from app.database.base_repository import BaseRepository
+from app.database.batch_repository import BatchRepository
 from app.database.code_job_repository import CodeJobRepository
 from app.database.company_repository import CompanyRepository
 from app.database.connection import Database
@@ -21,6 +22,7 @@ __all__ = [
     "AdminAuthRepository",
     "AlertRepository",
     "BaseRepository",
+    "BatchRepository",
     "CodeJobRepository",
     "CompanyRepository",
     "Database",

@@ -93,7 +93,10 @@ when a connection opens, because Supabase's pooler drops limits passed at connec
 - `tests/test_field_lengths.py` checks that no request field is longer than its database column.
 - Passwords: 12 to 128 characters, stored as `bcrypt(HMAC-SHA256(PASSWORD_SECRET_KEY, password))`. This
   replaces the argon2id named in the HLD.
-- 5 wrong passwords lock the account for 15 minutes. A session ends 12 hours after login. Using an old
+- 5 wrong passwords lock the account for 15 minutes. The lock does not apply to an IP network the admin
+  logged in from in the last 30 days: that network has its own 5 wrong passwords per 15 minutes, so a stranger
+  who keeps the account locked does not keep the admin out. From a new network (a new office, a phone
+  hotspot) the admin has to wait until the lock ends. A session ends 12 hours after login. Using an old
   refresh token again revokes its session. Every one of these events is written to `audit_logs`.
 - Logout ends the session, so it cannot be refreshed. An access token already handed out stays valid until
   it expires (15 minutes at most), so the page must delete both tokens.
@@ -107,6 +110,10 @@ characters (a UUID is fine), made once per scan, kept in `sessionStorage` and se
 retry or reload. A repeat within 24 hours then gets the original result, so a lost response does not
 turn a genuine product into "already scanned". Needs `20261215090000_verify_scan_idempotency.sql`.
 
+A code that matches no label works the same way: a retry gets the first answer again, is not logged and
+does not raise the alert's count (needs `20261219130000_invalid_scan_retry.sql`). A new scan of the same fake label
+has a new key and counts.
+
 ## Rate limits on the public endpoints
 
 Two layers stop a script that sends fake QR codes or makes up device ids. Neither one blocks a device
@@ -116,6 +123,7 @@ for good, and a refused scan never touches the code, so a genuine label is not u
 |---|---|---|---|
 | Requests per IP network | memory of each worker, before any database work | 60 scans/min, 20 device registrations/min | 429 `RATE_LIMITED` + `Retry-After` |
 | Requests per device | memory of each worker | 20 scans/min | 429 |
+| Admin signup / login / refresh per IP network | memory of each worker, before any password work | 5 / 10 / 60 per min | 429 |
 | Wrong codes per IP network | database, inside the one scan query; shared by every worker | 30 `INVALID_CODE` in 10 min | 429, logged as a `RATE_LIMITED` scan |
 | Wrong codes per device | database, same query | 10 `INVALID_CODE` in 10 min | 429, logged |
 
@@ -128,13 +136,16 @@ for good, and a refused scan never touches the code, so a genuine label is not u
   IP and they all share one limit.
 - A scan counts against its IP and its device together, and only when both allow it: one phone that
   is refused does not use up the allowance of others on the same Wi-Fi.
+- `GET /health` has no limit but asks the database at most once every 3 seconds per worker; other calls get
+  the last answer, so a flood of health checks takes no connections from scans.
 - The memory layer counts per worker: with N workers a client can get up to N times its numbers. A flood
   far beyond these limits belongs to the CDN / WAF in front of the API.
 - The wrong-code limit is approximate under a burst: scans that arrive at the same moment are counted
   from the same snapshot, so a few may get past it together. The memory limits above bound how many.
   Making it exact would add a lock and a round trip to every scan.
 - Settings: `SCAN_LIMIT_PER_IP_PER_MINUTE`, `SCAN_LIMIT_PER_DEVICE_PER_MINUTE`,
-  `DEVICE_REGISTER_LIMIT_PER_IP_PER_MINUTE`, `INVALID_SCAN_LIMIT_PER_IP`, `INVALID_SCAN_LIMIT_PER_DEVICE`,
+  `DEVICE_REGISTER_LIMIT_PER_IP_PER_MINUTE`, `ADMIN_SIGNUP_LIMIT_PER_IP_PER_MINUTE`,
+  `ADMIN_LOGIN_LIMIT_PER_IP_PER_MINUTE`, `ADMIN_REFRESH_LIMIT_PER_IP_PER_MINUTE`, `INVALID_SCAN_LIMIT_PER_IP`, `INVALID_SCAN_LIMIT_PER_DEVICE`,
   `INVALID_SCAN_WINDOW_SECONDS`, `RATE_LIMIT_MAX_KEYS`. Needs `20261218110000_scan_rate_limit_indexes.sql`.
 
 ## Invalid QR scans and the alert list
@@ -162,28 +173,48 @@ new one. Blocking a device stays a manual decision (`consumer_devices.is_blocked
 - Optional filters: `status`, `alert_type`, `severity`; `limit` 1 to 100 (default 50).
 - `next_cursor` in the answer: send it as `cursor` for the next page; it is `null` on the last page.
 
-Needs `20261218090000_invalid_code_alerts.sql`.
+Repeat scans of a real label (`DUPLICATE_SCAN`, `REVOKED_CODE_SCAN`, `RECALLED_BATCH_SCAN`) add to one open
+alert per label, type and day, with `scan_count`, `last_scan_id` and `last_scanned_at` in `details`, so one
+copied label scanned in a loop cannot bury the other alerts.
+
+Needs `20261218090000_invalid_code_alerts.sql` and `20261219150000_group_label_alerts.sql`.
 
 ## QR labels (code generation)
 
 | Endpoint (under `/api/v1`) | Who | Answer |
 |---|---|---|
-| `POST /admin/code-jobs` | `SUPER_ADMIN`, `OPERATIONS` | 201, the print file (ZIP), sent once |
+| `POST /admin/code-jobs/view` | `SUPER_ADMIN`, `OPERATIONS` | 201, every label in one PDF, `Content-Disposition: inline` (opens in the viewer) |
+| `POST /admin/code-jobs/download` | `SUPER_ADMIN`, `OPERATIONS` | 201, the same PDF, `Content-Disposition: attachment` (saved) |
+| `POST /admin/code-jobs` | `SUPER_ADMIN`, `OPERATIONS` | 201, the print file: a PDF when `Accept` names `application/pdf`, else the ZIP |
+| `GET /admin/code-jobs?brand_id=&product_id=&batch_id=&requested_by=&status=&limit=&cursor=` | any admin | jobs newest first, same shape as one job |
 | `GET /admin/code-jobs/{job_id}` | any admin | the job: product, batch, quantity, serial range (no tokens) |
 | `POST /admin/code-jobs/{job_id}/revoke` | `SUPER_ADMIN`, `OPERATIONS` | body `reason`; the job's unscanned labels become `REVOKED`, the job `CANCELLED` |
 
-Body of the POST: `product_id`, `batch_id`, `quantity` (1 to `CODE_JOB_MAX_QUANTITY`, default 1000),
-optional `serial_prefix` (default `<brand_code>-<YYMM>-`) and `include_png`.
+Body of the three POSTs: `product_id`, `batch_id`, `quantity` (1 to `CODE_JOB_MAX_QUANTITY`, default 1000),
+optional `serial_prefix` (default `<brand_code>-<YYMM>-`). `/view` and `/download` also take `layout`: `A4`
+(default, as many labels as fit per sheet) or `ROLL` (one label per page, for label printers). The ZIP also
+takes `include_png`. `POST /admin/code-jobs` takes `layout` too when it answers with a PDF. Unknown fields are
+refused with 422 before any label is made. Every call makes a **new** set of labels, so to save what `/view` shows, save that PDF.
 
 - **What is in each QR:** only `<VERIFY_BASE_URL>/v/<token>`, a full https link. That is what makes the
   phone camera, Google Lens, scanner apps and 2D barcode scanners offer to open the verify page; 1D
   barcodes (Code 128, EAN) are only ever shown as text, so they are not used (HLD 6.3).
 - **The token:** 128 random bits (22 characters). Only `HMAC-SHA256(TOKEN_PEPPER, token)` is stored, so the
-  **ZIP is the only copy of the links**: keep it private, give it only to the printer, delete it after
-  printing. A lost or leaked ZIP cannot be downloaded again: call `revoke` on the job (its labels that were
+  **print file is the only copy of the links**: keep it private, give it only to the printer, delete it after
+  printing. A lost or leaked file cannot be downloaded again: call `revoke` on the job (its labels that were
   never scanned stop verifying; scanned ones keep their history), then generate a new job.
+- **If the download is lost** (timeout, closed tab): the job exists. Find it with `GET /admin/code-jobs?batch_id=...`,
+  revoke it and generate again. Send an `Idempotency-Key` header with the POST (16 to 64 characters, made once per
+  print request, sent again on a retry) and a repeat answers 409 `CODE_JOB_ALREADY_CREATED` with the job's
+  reference instead of making the labels twice. Needs `20261219131000_code_job_repeat_and_list.sql`, applied
+  **before** this code is deployed. The same key with a request for other labels answers 409
+  `IDEMPOTENCY_KEY_REUSED`, and the key of a job revoked since 409 `CODE_JOB_CANCELLED`: send a new key
+  (needs `20261219151000_code_job_key_reuse.sql`).
 - **Print rules (built into the files):** error correction level M or higher, 4-module quiet zone, QR at
   least `LABEL_QR_SIZE_MM` (default 20 mm). The serial is printed under the QR for support.
+- **The PDF** (`app/core/pdf.py`, no library needed): vector QRs, the serial under each, the job reference as its
+  title. Print at 100%. Its font has Western European letters only, so a Hindi product name is replaced by
+  the SKU in the page footer.
 - **The ZIP:** `codes.csv` (serial + link, for the printer's variable-data software), `labels/*.svg` at the
   exact print size, optional `png/*.png`, `print_sheet.html` (all labels on A4: print at 100% or scan
   straight from the screen) and `job.json`.
@@ -231,6 +262,22 @@ Read-only, for every signed-in admin role (VIEWER included). Needs `202612181200
 - **Status codes:** 200; 401 `INVALID_ACCESS_TOKEN`; 404 `BRAND_NOT_FOUND`; 405 wrong method;
   422 `VALIDATION_ERROR` / `INVALID_CURSOR`; 503 `SERVICE_BUSY` / `SERVICE_UNAVAILABLE` with `Retry-After`;
   500 `INTERNAL_ERROR` (details only in the server log).
+
+### Batches
+
+Every QR label belongs to a batch, and the batch's expiry date is the labels' expiry. No extra migration is needed.
+
+| Endpoint | Who | Does |
+|---|---|---|
+| `GET /admin/companies/{brand_id}/products/{product_id}/batches?status=&limit=&cursor=` | Every admin role | The product's batches, newest first; `status` is `ACTIVE`, `RECALLED` or `CLOSED` |
+| `POST /admin/companies/{brand_id}/products/{product_id}/batches` | `SUPER_ADMIN`, `OPERATIONS` | Adds a batch (`ACTIVE`) and its audit row in one statement; 201 with the batch |
+
+- **Body:** `batch_number` (required, at most 100 characters, once per product), `manufacturing_date` and
+  `expiry_date` (`YYYY-MM-DD`, years 2000 to 2199, expiry not before manufacturing and not already passed), `manufacturing_location`
+  (at most 300 characters). An empty optional field means not given; unknown fields are refused.
+- **Status codes:** as above, plus 403 `ROLE_NOT_ALLOWED`, 404 `PRODUCT_NOT_FOUND` (also when the product
+  belongs to another company) and 409 `BATCH_NUMBER_TAKEN` (a removed batch keeps its number). A product
+  without batches is 200 with an empty list.
 
 **Dummy companies** for the admin panel (7 made-up brands, 17 products, about 2,900 labels, scans,
 copies and revoked labels, all through the real services):

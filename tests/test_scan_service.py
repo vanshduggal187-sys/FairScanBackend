@@ -136,3 +136,16 @@ def test_only_the_header_sets_the_idempotency_key() -> None:
     h.service.verify(request, RequestContext(), idempotency_key="k" * 16)
     h.service.verify(request, RequestContext())
     assert [c["metadata"] for c in h.repo.calls] == [{"idempotency_key": "k" * 16, "a": 1}, {"a": 1}]
+
+
+@pytest.mark.parametrize(("stored", "shown"), [
+    ("https://cdn.example.com/tea.png", "https://cdn.example.com/tea.png"),
+    ("  HTTP://cdn.example.com/a.png ", "HTTP://cdn.example.com/a.png"),
+    ("javascript:alert(1)", None), (" JaVaScRiPt:alert(1)", None), ("java\tscript:alert(1)", None),
+    ("data:image/png;base64,AAAA", None), ("//evil.example/a.png", None), ("https:///a.png", None),
+    ("http://[::1", None), ("", None), ("   ", None), (None, None),
+])
+def test_consumers_only_get_web_links_for_the_image(stored: str | None, shown: str | None) -> None:
+    row = scan_row("GENUINE_FIRST_SCAN") | {"image_url": stored}
+    product = ScanServiceHarness(row).verify(VerifyRequest(token=TOKEN)).product
+    assert product is not None and product.image_url == shown

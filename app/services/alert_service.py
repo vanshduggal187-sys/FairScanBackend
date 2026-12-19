@@ -37,7 +37,7 @@ class AlertService:
 
     def _position(self, cursor: str) -> tuple[datetime, UUID]:
         try:
-            created_at, alert_id = self._cursor.decode(cursor, self._aware_time, UUID)
+            created_at, alert_id = self._cursor.decode(cursor, self._cursor.moment, UUID)
         except InvalidCursorError:
             return self._legacy_position(cursor)
         return created_at, alert_id
@@ -50,15 +50,9 @@ class AlertService:
             created_at, separator, alert_id = raw.partition("|")
             if not separator:
                 raise ValueError("not a page position")
-            return self._aware_time(created_at), UUID(alert_id)
+            return self._cursor.moment(created_at), UUID(alert_id)
         except (binascii.Error, ValueError):
             raise InvalidCursorError("This page link is not valid. Load the list again from the start.") from None
 
     def _item(self, row: dict[str, Any]) -> AlertItem:
         return AlertItem(**row)
-
-    def _aware_time(self, value: str) -> datetime:
-        moment = datetime.fromisoformat(value)
-        if moment.tzinfo is None:
-            raise ValueError("a page position needs a time zone")
-        return moment

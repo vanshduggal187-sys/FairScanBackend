@@ -6,13 +6,14 @@ Print rules: error correction level M or higher, a quiet zone of 4 modules, and 
 """
 
 import io
+from collections.abc import Iterator
 from xml.sax.saxutils import escape
 
 import segno
 
 
 class QrLabelRenderer:
-    """Encodes a link once, then draws it as a print-size SVG label or a PNG."""
+    """Encodes a link once, then draws it as a print-size SVG label or a PNG (the PDF uses runs())."""
 
     ERROR_LEVEL = "m"   # at least M; segno raises it for free when the same QR size has room
     QUIET_ZONE = 4      # light modules around the code: scanners need them to find it
@@ -27,6 +28,14 @@ class QrLabelRenderer:
     def encode(self, link: str) -> segno.QRCode:
         """The slow step (about 5 ms: it tries all 8 masks and keeps the easiest to read)."""
         return segno.make_qr(link, error=self.ERROR_LEVEL)  # always a full QR, never a Micro QR
+
+    def module_mm(self, qr: segno.QRCode) -> float:
+        """Printed width of one module."""
+        return self._qr_size_mm / qr.symbol_size(border=0)[0]
+
+    def side_mm(self, qr: segno.QRCode) -> float:
+        """Printed width of the QR with its quiet zone."""
+        return qr.symbol_size(border=self.QUIET_ZONE)[0] * self.module_mm(qr)
 
     def svg(self, qr: segno.QRCode, caption: str) -> str:
         """Vector label at its printed size: the QR with its quiet zone and the caption underneath.
@@ -62,7 +71,10 @@ class QrLabelRenderer:
 
     def _path(self, qr: segno.QRCode) -> str:
         """One path for all dark modules: each horizontal run becomes one rectangle."""
-        parts: list[str] = []
+        return "".join(f"M{x} {y}h{run}v1h-{run}z" for x, y, run in self.runs(qr))
+
+    def runs(self, qr: segno.QRCode) -> Iterator[tuple[int, int, int]]:
+        """Each horizontal run of dark modules as (column, row, length), counted with the quiet zone."""
         offset = self.QUIET_ZONE
         for y, row in enumerate(qr.matrix):
             x, width = 0, len(row)
@@ -73,6 +85,4 @@ class QrLabelRenderer:
                 start = x
                 while x < width and row[x]:
                     x += 1
-                run = x - start
-                parts.append(f"M{start + offset} {y + offset}h{run}v1h-{run}z")
-        return "".join(parts)
+                yield start + offset, y + offset, x - start

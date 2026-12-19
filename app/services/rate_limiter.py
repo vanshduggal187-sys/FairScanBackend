@@ -18,6 +18,15 @@ class ScanLimits:
     invalid_window_seconds: int
 
 
+@dataclass(frozen=True, slots=True)
+class AuthLimits:
+    """Requests per minute from one IP network to the admin signup, login and refresh endpoints."""
+
+    signup_per_minute: int
+    login_per_minute: int
+    refresh_per_minute: int
+
+
 class RateLimiter:
     """Requests per minute per key (an IP network or a device), kept in this process's memory.
 

@@ -11,6 +11,7 @@ from app.schemas.scans import (
     ScanActions,
     VerifyResponse,
 )
+from app.services.web_link import WebLinkFilter
 
 
 class ScanResponseBuilder:
@@ -23,6 +24,7 @@ class ScanResponseBuilder:
 
     def __init__(self, display_timezone: str) -> None:
         self._zone = ZoneInfo(display_timezone)  # resolved once, not per request
+        self._links = WebLinkFilter()
 
     def build(self, row: dict[str, Any]) -> VerifyResponse:
         result: str = row["scan_result"]
@@ -63,7 +65,7 @@ class ScanResponseBuilder:
         return f"Product recalled: {reason}. Do not use. " if reason else "Product recalled. Do not use. "
 
     def _product(self, row: dict[str, Any]) -> ProductInfo:
-        return ProductInfo(name=row["product_name"], sku=row["sku"], image_url=row["image_url"])
+        return ProductInfo(name=row["product_name"], sku=row["sku"], image_url=self._links.clean(row["image_url"]))
 
     def _batch(self, row: dict[str, Any]) -> BatchInfo:
         return BatchInfo(

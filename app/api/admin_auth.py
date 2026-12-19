@@ -26,21 +26,21 @@ class AdminAuthController(BaseController):
             methods=["POST"],
             status_code=201,
             response_model=AdminProfile,
-            responses=self._errors(403, 409, 422, 500, 503),
+            responses=self._errors(403, 409, 422, 429, 500, 503),
         )
         self.router.add_api_route(
             "/login",
             self.login,
             methods=["POST"],
             response_model=AdminTokenResponse,
-            responses=self._errors(401, 403, 422, 500, 503),
+            responses=self._errors(401, 403, 422, 429, 500, 503),
         )
         self.router.add_api_route(
             "/refresh",
             self.refresh,
             methods=["POST"],
             response_model=AdminTokenResponse,
-            responses=self._errors(401, 422, 500, 503),
+            responses=self._errors(401, 422, 429, 500, 503),
         )
         self.router.add_api_route(
             "/logout",

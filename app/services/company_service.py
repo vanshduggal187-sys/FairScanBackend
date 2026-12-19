@@ -1,5 +1,4 @@
 from typing import Any
-from urllib.parse import urlsplit
 from uuid import UUID
 
 from app.database import CompanyRepository
@@ -16,6 +15,7 @@ from app.schemas.companies import (
 )
 from app.services.errors import BrandNotFoundError
 from app.services.page_cursor import PageCursor
+from app.services.web_link import WebLinkFilter
 
 
 class CompanyService:
@@ -28,7 +28,7 @@ class CompanyService:
     def __init__(self, companies: CompanyRepository, cursor: PageCursor) -> None:
         self._companies = companies
         self._cursor = cursor
-        self._safe_schemes = frozenset({"https", "http"})
+        self._links = WebLinkFilter()
 
     def list_companies(self, query: CompanyListQuery) -> CompanyListResponse:
         after_name, after_id = self._position(query.cursor)
@@ -94,7 +94,7 @@ class CompanyService:
             sku=row["sku"],
             name=row["product_name"],
             category=row["category"],
-            image_url=self._safe_url(row["image_url"]),
+            image_url=self._links.clean(row["image_url"]),
             status=row["status"],
             created_at=row["created_at"],
             updated_at=row["updated_at"],
@@ -134,14 +134,3 @@ class CompanyService:
 
     def _next(self, row: dict[str, Any], name_key: str, id_key: str) -> str:
         return self._cursor.encode(row[name_key], str(row[id_key]))
-
-    def _safe_url(self, url: str | None) -> str | None:
-        """Only web links reach the admin panel: a javascript: or data: URL saved in the catalog
-        would otherwise run in the admin's browser when shown as an image or link."""
-        if not url:
-            return None
-        try:
-            parts = urlsplit(url.strip())
-        except ValueError:  # e.g. a broken IPv6 host
-            return None
-        return url.strip() if parts.scheme.lower() in self._safe_schemes and parts.netloc else None

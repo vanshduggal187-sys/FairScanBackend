@@ -9,10 +9,11 @@ from uuid import UUID, uuid4
 import pytest
 from fastapi.testclient import TestClient
 
-from app.core.security import AccessTokenIssuer, PasswordHasher, RefreshTokenCodec
+from app.core.security import AccessTokenIssuer
 from app.database import DatabaseBusyError, DatabaseUnavailableError
 from app.main import FairScanApplication
-from app.services import AdminAuthService, CompanyService, PageCursor
+from app.services import CompanyService, PageCursor
+from auth_factory import AdminAuthFactory
 
 KEY = "unit-test-jwt-secret-key-0123456789"
 URL = "/api/v1/admin/companies"
@@ -64,9 +65,7 @@ class FakeCompanyRepository:
 class Harness:
     def __init__(self) -> None:
         self.tokens = AccessTokenIssuer(KEY, lifetime_seconds=900)
-        self.admin_auth = AdminAuthService(
-            None, PasswordHasher("unit-test-password-secret-0123456789", rounds=4),  # type: ignore[arg-type]
-            self.tokens, RefreshTokenCodec(KEY), email_domain="fairscans.com", signup_enabled=True)
+        self.admin_auth = AdminAuthFactory().build(KEY, tokens=self.tokens)
         self.repo = FakeCompanyRepository()
         self.companies = CompanyService(self.repo, PageCursor())  # type: ignore[arg-type]
         app = FairScanApplication().build()

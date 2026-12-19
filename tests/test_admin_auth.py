@@ -8,10 +8,10 @@ import jwt
 import pytest
 from fastapi.testclient import TestClient
 
-from app.core.security import AccessTokenIssuer, PasswordHasher, RefreshTokenCodec
+from app.core.security import PasswordHasher, RefreshTokenCodec
 from app.database import DatabaseUnavailableError
 from app.main import FairScanApplication
-from app.services import AdminAuthService
+from auth_factory import AdminAuthFactory
 
 KEY = "unit-test-jwt-secret-key-0123456789"
 PASSWORD = "correct horse battery"
@@ -40,10 +40,11 @@ class FakeAdminRepository:
         if self.lost_race or any(taken.values()):
             return {**taken, "platform_admin_id": None}
         self.admin = {**p, **taken, "platform_admin_id": uuid4(), "status": "ACTIVE", "is_locked": False,
+                      "lock_exempt": False,
                       "created_at": datetime.now(UTC)}
         return self.admin
 
-    def find_for_login(self, email: str) -> dict[str, Any] | None:
+    def find_for_login(self, *, email: str, **p: Any) -> dict[str, Any] | None:
         return self.admin if self.admin and self.admin["email"] == email else None
 
     def record_failed_login(self, **p: Any) -> None:
@@ -74,10 +75,7 @@ class Harness:
         self.repo = FakeAdminRepository()
         app = FairScanApplication().build()
         app.state.services = self
-        self.admin_auth = AdminAuthService(
-            self.repo, PasswordHasher("unit-test-password-secret-0123456789", rounds=4),  # type: ignore[arg-type]
-            AccessTokenIssuer(KEY, lifetime_seconds=900), RefreshTokenCodec(KEY),
-            email_domain="fairscans.com", signup_enabled=signup_enabled)
+        self.admin_auth = AdminAuthFactory().build(KEY, repo=self.repo, signup_enabled=signup_enabled)
         self._client = TestClient(app, raise_server_exceptions=False)
 
     def post(self, action: str, body: dict[str, Any]):  # noqa: ANN201

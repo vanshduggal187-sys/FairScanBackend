@@ -5,7 +5,9 @@ create_job:
     The whole generation step in ONE round trip: fn_create_code_job checks the admin, product,
     batch and brand, takes the serial range, writes the job, one auth_codes row per token hash
     (in array order) and the audit_logs row. result is CREATED or the reason nothing was written.
-    With an empty token_hashes it only checks and answers READY.
+    With an empty token_hashes it only checks and answers READY. An idempotency_key this admin already
+    used writes nothing and answers with that job: ALREADY_CREATED, ALREADY_CANCELLED (revoked since) or
+    KEY_REUSED (it was for another product, batch or prefix; the caller compares the quantity).
   sql: |
     SELECT out_result          AS result,
            out_job_id          AS job_id,
@@ -29,7 +31,37 @@ create_job:
            p_allowed_roles => :allowed_roles::varchar[],
            p_timezone      => :timezone::text,
            p_ip_address    => :ip_address::inet,
-           p_request_id    => :request_id::varchar)
+           p_request_id    => :request_id::varchar,
+           p_idempotency_key => :idempotency_key::varchar)
+
+list_jobs:
+  description: >
+    Generation jobs newest first, optionally of one brand, product, batch, requesting admin and status.
+    Keyset paging: the page starts after (before_created_at, before_job_id), with one row more than the
+    page size to know whether a next page exists. No tokens. Jobs of removed brands, products and
+    batches stay listed: their labels may still be in circulation and may need revoking.
+  sql: |
+    WITH page AS (
+        SELECT j.*
+        FROM public.code_generation_jobs j
+        WHERE (:brand_id::uuid IS NULL OR j.brand_id = :brand_id::uuid)
+          AND (:product_id::uuid IS NULL OR j.product_id = :product_id::uuid)
+          AND (:batch_id::uuid IS NULL OR j.batch_id = :batch_id::uuid)
+          AND (:requested_by::uuid IS NULL OR j.requested_by = :requested_by::uuid)
+          AND (:status::varchar IS NULL OR j.status = :status::varchar)
+          AND (:before_created_at::timestamptz IS NULL
+               OR (j.created_at, j.job_id) < (:before_created_at::timestamptz, :before_job_id::uuid))
+        ORDER BY j.created_at DESC, j.job_id DESC
+        LIMIT :row_limit
+    )
+    SELECT pg.job_id, pg.job_reference, pg.status, pg.quantity, pg.codes_generated, pg.serial_prefix,
+           pg.serial_start_no, pg.requested_by, pg.created_at, pg.completed_at,
+           br.brand_code, br.brand_name, p.sku, p.product_name, b.batch_number, b.expiry_date
+    FROM page pg
+    JOIN public.brands          br ON br.brand_id  = pg.brand_id
+    JOIN public.products        p  ON p.product_id = pg.product_id
+    JOIN public.product_batches b  ON b.batch_id   = pg.batch_id
+    ORDER BY pg.created_at DESC, pg.job_id DESC
 
 revoke_job:
   description: >

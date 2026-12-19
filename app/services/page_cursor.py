@@ -2,6 +2,7 @@ import base64
 import binascii
 import json
 from collections.abc import Callable
+from datetime import datetime
 from typing import Any
 
 from app.services.errors import InvalidCursorError
@@ -41,6 +42,13 @@ class PageCursor:
             raise ValueError("not a sort value")
         value.encode("utf-8")  # a lone surrogate (JSON "\ud800") cannot reach Postgres: UnicodeEncodeError
         return value
+
+    def moment(self, value: str) -> datetime:
+        """A sort value that is a time with its zone."""
+        moment = datetime.fromisoformat(value)
+        if moment.tzinfo is None:
+            raise ValueError("a page position needs a time zone")
+        return moment
 
     def _string(self, value: object) -> str:
         if not isinstance(value, str):
