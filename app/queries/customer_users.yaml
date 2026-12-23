@@ -1,0 +1,46 @@
+# Queries used by app/database/customer_user_repository.py (a brand's customer portal users, for the admin panel).
+
+list_users:
+  description: >
+    One brand's live (not deleted) customer users, newest first, so a new invite shows at the top of page 1.
+    Optionally one status, one role, or a search in name and email (pattern: an ILIKE pattern with \ as
+    escape). Keyset paging after (before_created_at, before_user_id), with one row more than the page size
+    to know whether a next page exists. Always at least one row. allowed: the admin is ACTIVE with an
+    allowed role now, not only in the token (names, emails and phones are personal data); when false nothing
+    else is read. found_brand_id NULL: the brand does not exist (or is deleted). customer_user_id NULL: the
+    brand has no user on this page. Password hashes and login counters are never read; locked_until only
+    while the lock lasts.
+  sql: |
+    WITH admin AS (
+        SELECT platform_admin_id
+        FROM public.platform_admins
+        WHERE platform_admin_id = :admin_id::uuid
+          AND deleted_at IS NULL
+          AND status = 'ACTIVE'
+          AND role = ANY (:allowed_roles::varchar[])
+    ), brand AS (
+        SELECT b.brand_id FROM public.brands b
+        WHERE b.brand_id = :brand_id::uuid AND b.deleted_at IS NULL
+          AND EXISTS (SELECT 1 FROM admin)
+    ), page AS (
+        SELECT u.customer_user_id, u.brand_id, u.full_name, u.email, u.phone, u.designation, u.role, u.status,
+               u.last_login_at, u.created_at,
+               CASE WHEN u.locked_until > now() THEN u.locked_until END AS locked_until
+        FROM brand
+        JOIN public.customer_users u ON u.brand_id = brand.brand_id
+        WHERE u.deleted_at IS NULL
+          AND (:status::varchar IS NULL OR u.status = :status::varchar)
+          AND (:role::varchar IS NULL OR u.role = :role::varchar)
+          AND (:pattern::text IS NULL
+               OR u.full_name ILIKE :pattern::text ESCAPE '\'
+               OR u.email ILIKE :pattern::text ESCAPE '\')
+          AND (:before_created_at::timestamptz IS NULL
+               OR (u.created_at, u.customer_user_id) < (:before_created_at::timestamptz, :before_user_id::uuid))
+        ORDER BY u.created_at DESC, u.customer_user_id DESC
+        LIMIT :row_limit
+    )
+    SELECT EXISTS (SELECT 1 FROM admin) AS allowed, brand.brand_id AS found_brand_id, pg.*
+    FROM (SELECT 1) AS one
+    LEFT JOIN brand ON true
+    LEFT JOIN page pg ON true
+    ORDER BY pg.created_at DESC, pg.customer_user_id DESC

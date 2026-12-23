@@ -79,7 +79,7 @@ class CodeJobListQuery(BaseModel):
     batch_id: UUID | None = None
     requested_by: UUID | None = Field(default=None, description="platform_admin_id of the admin who made the job")
     status: CodeJobStatus | None = None
-    limit: int = Field(default=20, ge=1, le=100)
+    limit: int = Field(default=15, ge=1, le=100)
     cursor: Cursor | None = None
 
 

@@ -70,7 +70,7 @@ class BatchListQuery(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     status: BatchStatus | None = None
-    limit: int = Field(default=20, ge=1, le=100)
+    limit: int = Field(default=15, ge=1, le=100)
     cursor: Cursor | None = None
 
 

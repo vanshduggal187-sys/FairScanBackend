@@ -63,7 +63,7 @@ class ScanListQuery(BaseModel):
     to_date: Annotated[CalendarDate, AfterValidator(rules.period_end)] = Field(
         default=None, examples=["2026-12-23"], description="Last day (included), India time"
     )
-    limit: int = Field(default=50, ge=1, le=100)
+    limit: int = Field(default=15, ge=1, le=100)
     cursor: Cursor | None = None
 
 

@@ -30,7 +30,7 @@ class CompanyListQuery(BaseModel):
 
     q: OptionalSearch = Field(default=None, description="Part of the company name or brand code")
     status: BrandStatus | None = None
-    limit: int = Field(default=20, ge=1, le=100)
+    limit: int = Field(default=15, ge=1, le=100)
     cursor: Cursor | None = None
 
 
@@ -41,7 +41,7 @@ class CompanyProductQuery(BaseModel):
 
     q: OptionalSearch = Field(default=None, description="Part of the product name or SKU")
     status: ProductStatus | None = None
-    limit: int = Field(default=20, ge=1, le=100)
+    limit: int = Field(default=15, ge=1, le=100)
     cursor: Cursor | None = None
 
 

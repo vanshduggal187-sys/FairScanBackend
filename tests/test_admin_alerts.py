@@ -94,7 +94,7 @@ def test_filters_reach_the_query(api: Harness) -> None:
     assert {a["alert_type"] for a in body["items"]} == {"INVALID_CODE_SCAN"}
     assert api.repo.calls[0] == {
         "status": "OPEN", "alert_type": "INVALID_CODE_SCAN", "severity": "LOW",
-        "before_created_at": None, "before_alert_id": None, "row_limit": 51}
+        "before_created_at": None, "before_alert_id": None, "row_limit": 16}  # 15 per page by default
 
 
 @pytest.mark.parametrize("params", [{"status": "CLOSED"}, {"alert_type": "MADE_UP"}, {"limit": 0}, {"limit": 101}])

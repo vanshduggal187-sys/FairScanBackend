@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Verify product · FairScan</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:#f1f5f9;color:#0f172a;line-height:1.45}
+header{background:#0f1f3d;color:#fff;padding:14px 20px;font-weight:700;font-size:18px;letter-spacing:.2px}
+header span{color:#60a5fa}
+main{max-width:480px;margin:0 auto;padding:20px 16px 40px}
+.card{background:#fff;border-radius:14px;box-shadow:0 1px 3px rgba(15,23,42,.08);padding:20px;margin-bottom:14px}
+.verdict{text-align:center;padding:28px 20px}
+.badge{width:64px;height:64px;border-radius:50%;margin:0 auto 12px;display:flex;align-items:center;justify-content:center;font-size:34px;font-weight:700;color:#fff}
+.good .badge{background:#16a34a}.warn .badge{background:#d97706}.bad .badge{background:#dc2626}.wait .badge{background:#94a3b8}
+.verdict h1{margin:0 0 6px;font-size:22px}
+.good h1{color:#15803d}.warn h1{color:#b45309}.bad h1{color:#b91c1c}
+.verdict p{margin:0;color:#334155}
+.spin{width:40px;height:40px;border:4px solid #cbd5e1;border-top-color:#0f1f3d;border-radius:50%;margin:8px auto 14px;animation:s 0.9s linear infinite}
+@keyframes s{to{transform:rotate(360deg)}}
+.product{display:flex;gap:14px;align-items:center}
+.product img{width:72px;height:72px;object-fit:cover;border-radius:10px;background:#e2e8f0;flex:none}
+.product h2{margin:0;font-size:17px}
+.muted{color:#64748b;font-size:14px}
+dl{margin:0;display:grid;grid-template-columns:auto 1fr;gap:8px 16px;font-size:14px}
+dt{color:#64748b}dd{margin:0;font-weight:500;overflow-wrap:anywhere}
+h3{margin:0 0 12px;font-size:13px;text-transform:uppercase;letter-spacing:.5px;color:#64748b}
+button{margin-top:16px;background:#0f1f3d;color:#fff;border:0;border-radius:10px;padding:12px 22px;font-size:15px;font-weight:600;cursor:pointer}
+button:disabled{opacity:.6}
+a{color:#1d4ed8}
+footer{text-align:center;font-size:12px;color:#94a3b8;margin-top:24px}
+</style>
+</head>
+<body>
+<header>Fair<span>Scan</span></header>
+<main id="app" aria-live="polite"></main>
+<script>
+(function () {
+  "use strict";
+  var API = "/api/v1";
+  var TOKEN_RE = /^[A-Za-z0-9_-]{16,64}$/;
+  var app = document.getElementById("app");
+  var token = "";
+  try { token = decodeURIComponent(location.pathname.split("/").pop() || ""); } catch (e) { token = ""; }
+
+  var VERDICTS = {
+    GENUINE_FIRST_SCAN: ["good", "\u2713", "Product verified"],
+    ALREADY_SCANNED: ["warn", "!", "Already verified"],
+    EXPIRED: ["warn", "!", "Code expired"],
+    REVOKED: ["bad", "\u2715", "Code cancelled"],
+    INVALID_CODE: ["bad", "\u2715", "Not recognised"]
+  };
+
+  function el(tag, cls, text) {
+    var node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text != null) node.textContent = text;
+    return node;
+  }
+
+  function store(kind) {
+    try { var s = window[kind]; s.setItem("fairscan.t", "1"); s.removeItem("fairscan.t"); return s; } catch (e) { return null; }
+  }
+
+  function randomId() {
+    var bytes = new Uint8Array(24);
+    crypto.getRandomValues(bytes);
+    return btoa(String.fromCharCode.apply(null, bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  }
+
+  // The Idempotency-Key of this scan. It lives on this visit's history entry, never in the tab's storage:
+  // opening the link again (a new scan of the label, perhaps of a copy) is a new entry with no key, so it is
+  // always counted. It is kept only while the scan has no answer yet (lost connection, 429, 503, a reload
+  // while checking) and for 10 minutes at most, then dropped as soon as the server answers: a reload of a
+  // shown result never replays "Product verified".
+  var KEY_RE = /^[A-Za-z0-9_-]{16,64}$/;
+  var KEY_REUSE_MS = 10 * 60 * 1000;
+
+  function scanKey() {
+    var now = Date.now();
+    try {
+      var s = history.state;
+      if (s && s.token === token && typeof s.scanKey === "string" && KEY_RE.test(s.scanKey) &&
+          typeof s.at === "number" && now - s.at >= 0 && now - s.at < KEY_REUSE_MS) {
+        return s.scanKey;
+      }
+      var key = randomId();
+      history.replaceState({ token: token, scanKey: key, at: now }, "");
+      return key;
+    } catch (e) {
+      return randomId();  // history not usable here: every attempt counts as a new scan
+    }
+  }
+
+  function scanAnswered() {
+    try { history.replaceState(null, ""); } catch (e) { /* nothing kept, nothing to drop */ }
+  }
+
+  function remembered(storage, key) {
+    var value = storage && storage.getItem(key);
+    if (!value) {
+      value = randomId();
+      if (storage) storage.setItem(key, value);
+    }
+    return value;
+  }
+
+  function verdict(kind, mark, title, message) {
+    var card = el("section", "card verdict " + kind);
+    if (kind === "wait") card.appendChild(el("div", "spin"));
+    else card.appendChild(el("div", "badge", mark));
+    card.appendChild(el("h1", null, title));
+    if (message) card.appendChild(el("p", null, message));
+    return card;
+  }
+
+  function show() {
+    app.textContent = "";
+    for (var i = 0; i < arguments.length; i++) if (arguments[i]) app.appendChild(arguments[i]);
+    var footer = el("footer", null, "Verified by FairScan");
+    app.appendChild(footer);
+  }
+
+  function day(value) {
+    if (!value) return null;
+    var p = String(value).split("-");
+    var months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    return p.length === 3 ? Number(p[2]) + " " + months[Number(p[1]) - 1] + " " + p[0] : String(value);
+  }
+
+  function moment(value) {
+    try {
+      return new Date(value).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" });
+    } catch (e) { return String(value); }
+  }
+
+  function details(title, rows) {
+    var list = el("dl");
+    rows.forEach(function (row) {
+      if (row[1] == null || row[1] === "") return;
+      list.appendChild(el("dt", null, row[0]));
+      var dd = el("dd");
+      if (row[1] instanceof Node) dd.appendChild(row[1]); else dd.textContent = String(row[1]);
+      list.appendChild(dd);
+    });
+    if (!list.childNodes.length) return null;
+    var card = el("section", "card");
+    card.appendChild(el("h3", null, title));
+    card.appendChild(list);
+    return card;
+  }
+
+  function productCard(r) {
+    if (!r.product) return null;
+    var card = el("section", "card product");
+    if (r.product.image_url && /^https:\/\//.test(r.product.image_url)) {
+      var img = el("img");
+      img.alt = "";
+      img.referrerPolicy = "no-referrer";
+      img.src = r.product.image_url;
+      img.onerror = function () { img.remove(); };
+      card.appendChild(img);
+    }
+    var text = el("div");
+    text.appendChild(el("h2", null, r.product.name));
+    var sub = [r.brand && r.brand.name, r.product.sku && "SKU " + r.product.sku].filter(Boolean).join(" · ");
+    if (sub) text.appendChild(el("div", "muted", sub));
+    card.appendChild(text);
+    return card;
+  }
+
+  function phoneLink(phone) {
+    if (!phone) return null;
+    var a = el("a", null, phone);
+    a.href = "tel:" + phone.replace(/[^0-9+]/g, "");
+    return a;
+  }
+
+  function showResult(r) {
+    var v = VERDICTS[r.result] || ["bad", "?", "Could not verify"];
+    var batch = r.batch || {};
+    var recalled = batch.status === "RECALLED";
+    show(
+      verdict(recalled && v[0] === "good" ? "bad" : v[0], v[1], recalled ? "Product recalled" : v[2], r.message),
+      productCard(r),
+      details("Batch", [
+        ["Batch", batch.batch_number],
+        ["Manufactured", day(batch.manufacturing_date)],
+        ["Expires", day(batch.expiry_date)],
+        ["Status", batch.status && batch.status !== "ACTIVE" ? batch.status : null]
+      ]),
+      details("This code", [
+        ["Serial", r.code && r.code.code_serial],
+        ["Times verified", r.code && r.code.scan_sequence_no],
+        ["First verified", r.first_scan && moment(r.first_scan.scanned_at)],
+        ["First city", r.first_scan && r.first_scan.city],
+        ["Reference", r.scan_ref]
+      ]),
+      details("Brand support", [["Phone", phoneLink(r.brand && r.brand.support_phone)]])
+    );
+  }
+
+  function showError(title, message, canRetry) {
+    var card = verdict("bad", "!", title, message);
+    if (canRetry) {
+      var button = el("button", null, "Try again");
+      button.onclick = function () { button.disabled = true; check(); };
+      card.appendChild(button);
+    }
+    show(card);
+  }
+
+  function waitText(seconds) {
+    return seconds ? " Try again in " + seconds + " seconds." : " Try again in a moment.";
+  }
+
+  function post(path, body, headers) {
+    var h = { "Content-Type": "application/json" };
+    for (var k in headers || {}) h[k] = headers[k];
+    return fetch(API + path, { method: "POST", headers: h, body: JSON.stringify(body), cache: "no-store", credentials: "omit" });
+  }
+
+  function deviceId() {
+    var local = store("localStorage");
+    var fingerprint = remembered(local, "fairscan.device");
+    return post("/devices/register", { device_fingerprint: fingerprint, platform: "WEB" })
+      .then(function (res) { return res.ok ? res.json() : null; })
+      .then(function (body) { return body && body.device_id; })
+      .catch(function () { return null; });  // a scan still works without a device
+  }
+
+  function check() {
+    if (!TOKEN_RE.test(token)) {
+      show(verdict("bad", "\u2715", "Not a FairScan code", "This link does not hold a valid FairScan code. Scan the QR on the product again."));
+      return;
+    }
+    show(verdict("wait", null, "Checking this code\u2026", null));
+    var slow = setTimeout(function () {
+      show(verdict("wait", null, "Still checking\u2026", "The server is starting up. This can take up to a minute the first time."));
+    }, 6000);
+    // A retry of this unanswered scan gets the first answer instead of "already scanned" (see scanKey).
+    var key = scanKey();
+
+    deviceId()
+      .then(function (device) {
+        var body = { token: token, scan_channel: "WEB" };
+        if (device) body.device_id = device;
+        return post("/scans/verify", body, { "Idempotency-Key": key });
+      })
+      .then(function (res) {
+        return res.json().catch(function () { return null; }).then(function (body) {
+          clearTimeout(slow);
+          if (res.ok && body) {
+            scanAnswered();  // the scan is counted: a later reload or reopening is a new scan
+            return showResult(body);
+          }
+          var error = (body && body.error) || {};
+          var retryAfter = Math.ceil(Number(res.headers.get("Retry-After"))) || null;
+          if (res.status === 422 || res.status === 403) scanAnswered();  // final: there is nothing to retry
+          if (res.status === 422) return showError("Not a FairScan code", "This link does not hold a valid FairScan code.", false);
+          if (res.status === 403) return showError("Scan refused", error.message || "This device can't verify codes right now.", false);
+          if (res.status === 429 || res.status === 503)
+            return showError("Please wait", (error.message || "Too many scans right now.") + waitText(retryAfter), true);
+          showError("Could not verify", "Something went wrong on our side. Please try again.", true);
+        });
+      })
+      .catch(function () {
+        clearTimeout(slow);
+        showError("No connection", "We couldn't reach FairScan. Check your internet connection and try again.", true);
+      });
+  }
+
+  check();
+})();
+</script>
+</body>
+</html>

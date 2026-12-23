@@ -15,6 +15,7 @@ from app.schemas.companies import (
 )
 from app.services.errors import BrandNotFoundError
 from app.services.page_cursor import PageCursor
+from app.services.search_pattern import SearchPattern
 from app.services.web_link import WebLinkFilter
 
 
@@ -29,6 +30,7 @@ class CompanyService:
         self._companies = companies
         self._cursor = cursor
         self._links = WebLinkFilter()
+        self._search = SearchPattern()
 
     def list_companies(self, query: CompanyListQuery) -> CompanyListResponse:
         after_name, after_id = self._position(query.cursor)
@@ -119,12 +121,7 @@ class CompanyService:
         )
 
     def _pattern(self, text: str | None) -> str | None:
-        """A search for the text anywhere in the value. %, _ and \\ the admin types are matched as
-        themselves, not as wildcards (the queries use \\ as the ESCAPE character)."""
-        if text is None:
-            return None
-        escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        return f"%{escaped}%"
+        return self._search.contains(text)
 
     def _position(self, cursor: str | None) -> tuple[str | None, UUID | None]:
         if cursor is None:

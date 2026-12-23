@@ -103,6 +103,19 @@ when a connection opens, because Supabase's pooler drops limits passed at connec
 - Needs the migrations `20261214090000_platform_admin_signup_fields.sql` and
   `20261214120000_platform_admin_unique_phone.sql` (in `supabase/migrations/`).
 
+## The scan page: `GET /v/<token>`
+
+The link in every QR is `<VERIFY_BASE_URL>/v/<token>`. This server answers that path itself with a small
+mobile page (`app/web/verify.html`, mounted at the site root, not under `/api/v1`): it registers the
+phone (`POST /devices/register`, a random id kept in `localStorage`), calls `POST /scans/verify` on the
+same origin and shows the result, the product, the batch and the brand's support phone. 403, 422, 429
+and 503 each have their own message; 429 and 503 show `Retry-After`. The token is read from the
+address and never put in the HTML; the page sends no referrer and allows only its own script (CSP hash).
+
+To scan labels with a phone, set `VERIFY_BASE_URL` to this server's address (on Render:
+`https://fairscanbackend.onrender.com`) **before** generating them: a label keeps the address it was
+printed with. Use the Render address for test labels only; real products need a domain kept for good.
+
 ## Verifying a scan: retries
 
 The page sends an `Idempotency-Key` header with `POST /scans/verify`: a random value of 16 to 64
@@ -170,7 +183,7 @@ new one. Blocking a device stays a manual decision (`consumer_devices.is_blocked
 - Header `Authorization: Bearer <access_token>`; missing, expired or forged tokens get 401
   `INVALID_ACCESS_TOKEN`. Only the signature and expiry are checked (no database round trip), so
   a token stays valid until it expires even after logout.
-- Optional filters: `status`, `alert_type`, `severity`; `limit` 1 to 100 (default 50).
+- Optional filters: `status`, `alert_type`, `severity`; `limit` 1 to 100 (default 15).
 - `next_cursor` in the answer: send it as `cursor` for the next page; it is `null` on the last page.
 
 Repeat scans of a real label (`DUPLICATE_SCAN`, `REVOKED_CODE_SCAN`, `RECALLED_BATCH_SCAN`) add to one open
@@ -255,13 +268,32 @@ Read-only, for every signed-in admin role (VIEWER included). Needs `202612181200
   (one counter update per statement: a 1000-label job or one scan), so a page reads a few counter rows
   instead of counting labels and scans. Each call is one database round trip.
 - **Search** `q` matches part of the name or code (SKU for products); `%` and `_` are matched literally.
-- **Paging:** send `next_cursor` back as `cursor`; `null` means the last page. A broken cursor is 422
+- **Paging:** 15 records per page unless `limit` (1 to 100) says otherwise, on every list of the admin API.
+  Send `next_cursor` back as `cursor`; `null` means the last page. A broken cursor is 422
   `INVALID_CURSOR`. Unknown query parameters are refused (422), not ignored.
 - **Safe JSON:** only the listed fields are sent (no hashes, files or admin ids); an `image_url` that is not
   an http(s) link is sent as `null`; responses carry `Cache-Control: no-store`.
 - **Status codes:** 200; 401 `INVALID_ACCESS_TOKEN`; 404 `BRAND_NOT_FOUND`; 405 wrong method;
   422 `VALIDATION_ERROR` / `INVALID_CURSOR`; 503 `SERVICE_BUSY` / `SERVICE_UNAVAILABLE` with `Retry-After`;
   500 `INTERNAL_ERROR` (details only in the server log).
+
+### Customer users
+
+`GET /admin/companies/{brand_id}/users?q=&status=&role=&limit=&cursor=` (`SUPER_ADMIN`, `OPERATIONS`,
+`SUPPORT`): the brand's customer portal users, newest first, so a new invite is on top of page 1. No extra
+migration is needed.
+
+- **Personal data:** names, emails and phones, so a `VIEWER` gets 403 `ROLE_NOT_ALLOWED`. The database checks
+  the admin's role and status again in the same query: an admin demoted, disabled or removed since login is
+  refused at once. The refusal comes before 404, so it tells nothing about which companies exist.
+
+- **Fields:** `customer_user_id`, `brand_id`, `full_name`, `email`, `phone`, `designation`, `role`
+  (`CUSTOMER_ADMIN`, `CUSTOMER_MANAGER`, `CUSTOMER_VIEWER`), `status` (`INVITED`, `ACTIVE`, `DISABLED`),
+  `last_login_at`, `created_at`, `locked_until` (only while a login lock lasts). The password hash and
+  login counters are never read. Removed users are left out.
+- **Filters:** `q` (part of the name or email, `%` and `_` literal), `status`, `role`; empty means no filter.
+- **Status codes:** 200 (an empty list when the brand has no users); 401; 403 `ROLE_NOT_ALLOWED`; 404 `BRAND_NOT_FOUND` (also a
+  removed brand); 422 `VALIDATION_ERROR` / `INVALID_CURSOR`; 503 with `Retry-After`.
 
 ### Batches
 
@@ -297,7 +329,7 @@ Every verification scan, linked to its label, product, batch, company and device
 - **Filters** (all optional, they combine; an empty value means no filter): `result`, `channel`, `brand_id`,
   `product_id`, `batch_id`, `code_serial` (one label's history; typed in small letters it still matches),
   `device_id` (every scan from one phone), `from_date` / `to_date` (`YYYY-MM-DD`, days in India time, both
-  included), `limit` (1 to 100, default 50), `cursor`. A filter that matches nothing is 200 with an empty list.
+  included), `limit` (1 to 100, default 15), `cursor`. A filter that matches nothing is 200 with an empty list.
 - **Personal data:** the list carries only city and country. IP address, user agent and GPS are only in
   the detail, and the database checks the role again (a demoted or removed admin gets 403 at once).
   GPS accuracy that a client wrote into `metadata` is shown only for a scan with coordinates and only

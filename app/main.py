@@ -18,6 +18,7 @@ from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from app.api import ApiRouter
 from app.api.errors import ErrorHandlers
+from app.api.verify_page import VerifyPageController
 from app.core.config import HttpSettings, Settings
 from app.database import Database, DatabaseBusyError, DatabaseUnavailableError, QueryLoader
 from app.services import ServiceContainer
@@ -35,6 +36,7 @@ class FairScanApplication:
     def build(self) -> FastAPI:
         app = FastAPI(title="FairScan API", version="0.1.0", lifespan=self.lifespan)
         app.include_router(ApiRouter().router)
+        app.include_router(VerifyPageController().router)  # /v/<token>, the link printed in every QR
         self._errors.register(app)
         self._add_middleware(app)
         return app

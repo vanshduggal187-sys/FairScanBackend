@@ -23,7 +23,7 @@ class AlertListQuery(BaseModel):
     status: AlertStatus | None = None
     alert_type: AlertType | None = None
     severity: AlertSeverity | None = None
-    limit: int = Field(default=50, ge=1, le=100)
+    limit: int = Field(default=15, ge=1, le=100)
     cursor: str | None = Field(default=None, max_length=200, description="next_cursor of the previous page")
 
 

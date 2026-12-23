@@ -206,3 +206,30 @@ def test_rate_limited_scan_is_429_with_retry_after(clients: ClientFactory) -> No
     res = clients.make(scans=fake).post("/api/v1/scans/verify", json={"token": TOKEN})
     assert res.status_code == 429 and res.headers["Retry-After"] == "12"
     assert res.json() == {"error": {"code": "RATE_LIMITED", "message": "Too many scans in a short time. Please wait 12 seconds."}}
+
+
+@pytest.mark.parametrize("token", [TOKEN, "not-a-real-token", "Qz9"])
+def test_verify_page_is_served_for_every_label_link(clients: ClientFactory, token: str) -> None:
+    res = clients.make().get(f"/v/{token}")
+    assert res.status_code == 200
+    assert res.headers["content-type"].startswith("text/html")
+    assert token not in res.text  # the script reads the token from the address; it is never put in the HTML
+    assert "/api/v1/scans/verify" in res.text or '"/scans/verify"' in res.text
+    assert res.headers["cache-control"] == "no-store" and res.headers["referrer-policy"] == "no-referrer"
+
+
+def test_verify_page_policy_allows_only_its_own_script(clients: ClientFactory) -> None:
+    import base64
+    import hashlib
+    import re
+
+    res = clients.make().get(f"/v/{TOKEN}")
+    script = re.search(r"<script>(.*?)</script>", res.text, re.DOTALL).group(1)
+    digest = base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()
+    policy = res.headers["content-security-policy"]
+    assert f"script-src 'sha256-{digest}'" in policy and "connect-src 'self'" in policy
+    assert "unsafe-inline" not in policy
+
+
+def test_verify_page_is_not_in_the_api_schema(clients: ClientFactory) -> None:
+    assert not any(p.startswith("/v/") for p in clients.make().get("/openapi.json").json()["paths"])
