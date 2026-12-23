@@ -1,0 +1,59 @@
+# Queries used by app/database/audit_log_repository.py (the Audit Log screen of the admin panel).
+#
+# audit_logs is append-only (a trigger refuses UPDATE and DELETE). Each row is written in the same
+# statement as the change it records: sign-up, login, failed login, lock, logout, refresh token reuse,
+# batch created, labels generated, labels cancelled.
+
+list_logs:
+  description: >
+    Audit entries newest first (created_at, then audit_id), optionally filtered, with the actor's name and
+    email and the company. Keyset paging after (before_created_at, before_audit_id), with one row more than
+    the page size to know whether a next page exists. Always at least one row. allowed: the admin is ACTIVE
+    with an allowed role now, not only in the token (the log holds other admins' emails, IP addresses and
+    failed logins); when false nothing else is read. audit_id NULL: no entry on this page. Removed admins,
+    users and companies still show: the log is history. old_values / new_values come as text and only when
+    they are a JSON object of at most 16 KB, so a malformed or huge value can never break the page.
+    created_from / created_before are the start of the first day and of the day after the last one.
+  sql: |
+    WITH admin AS (
+        SELECT platform_admin_id
+        FROM public.platform_admins
+        WHERE platform_admin_id = :admin_id::uuid
+          AND deleted_at IS NULL
+          AND status = 'ACTIVE'
+          AND role = ANY (:allowed_roles::varchar[])
+    ), page AS (
+        SELECT l.audit_id, l.created_at, l.action, l.actor_type, l.actor_id,
+               coalesce(pa.full_name, cu.full_name) AS actor_name,
+               coalesce(pa.email, cu.email) AS actor_email,
+               br.brand_id, br.brand_code, br.brand_name,
+               l.entity_type, l.entity_id,
+               CASE WHEN jsonb_typeof(l.old_values) = 'object' AND octet_length(l.old_values::text) <= 16384
+                    THEN l.old_values::text END AS old_values,
+               CASE WHEN jsonb_typeof(l.new_values) = 'object' AND octet_length(l.new_values::text) <= 16384
+                    THEN l.new_values::text END AS new_values,
+               host(l.ip_address) AS ip_address, l.request_id
+        FROM public.audit_logs l
+        LEFT JOIN public.platform_admins pa
+               ON l.actor_type = 'PLATFORM_ADMIN' AND pa.platform_admin_id = l.actor_id
+        LEFT JOIN public.customer_users cu
+               ON l.actor_type = 'CUSTOMER_USER' AND cu.customer_user_id = l.actor_id
+        LEFT JOIN public.brands br ON br.brand_id = l.brand_id
+        WHERE EXISTS (SELECT 1 FROM admin)
+          AND (:action::varchar IS NULL OR l.action = :action::varchar)
+          AND (:actor_type::varchar IS NULL OR l.actor_type = :actor_type::varchar)
+          AND (:actor_id::uuid IS NULL OR l.actor_id = :actor_id::uuid)
+          AND (:brand_id::uuid IS NULL OR l.brand_id = :brand_id::uuid)
+          AND (:entity_type::varchar IS NULL OR l.entity_type = :entity_type::varchar)
+          AND (:entity_id::varchar IS NULL OR l.entity_id = :entity_id::varchar)
+          AND (:created_from::timestamptz IS NULL OR l.created_at >= :created_from::timestamptz)
+          AND (:created_before::timestamptz IS NULL OR l.created_at < :created_before::timestamptz)
+          AND (:before_created_at::timestamptz IS NULL
+               OR (l.created_at, l.audit_id) < (:before_created_at::timestamptz, :before_audit_id::bigint))
+        ORDER BY l.created_at DESC, l.audit_id DESC
+        LIMIT :row_limit
+    )
+    SELECT EXISTS (SELECT 1 FROM admin) AS allowed, pg.*
+    FROM (SELECT 1) AS one
+    LEFT JOIN page pg ON true
+    ORDER BY pg.created_at DESC, pg.audit_id DESC

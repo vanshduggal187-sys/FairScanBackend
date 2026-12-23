@@ -66,6 +66,7 @@ VALID_BODIES: dict[str, dict[str, Any]] = {
                                      "serial_prefix": "ABC-", "layout": "ROLL"},
     "/api/v1/admin/code-jobs/download": {"product_id": str(uuid4()), "batch_id": str(uuid4()), "quantity": 2},
     "/api/v1/admin/code-jobs/{job_id}/revoke": {"reason": "print file lost"},
+    "/api/v1/admin/alerts/{alert_id}": {"status": "RESOLVED"},
 }
 RAW_BODIES = [b"", b"{", b"null", b"[]", b'"x"', b"\xff\xfe", b'{"a":' * 3000 + b"1" + b"}" * 3000,
               b"[" * 100_000, json.dumps({"metadata": LONE_SURROGATE}).encode()]
@@ -73,7 +74,9 @@ QUERIES = [{"limit": "-1"}, {"limit": "1e9"}, {"limit": "99999999999999999999999
            {"cursor": "[" * 5000}, {"q": "%_\\"}, {"q": "\x00"}, {"status": "x" * 10_000}, {"unknown": "1"},
            {"code_serial": "\x00"}, {"code_serial": "%_\\"}, {"code_serial": "😀" * 64}, {"brand_id": "%00"},
            {"from_date": "9999-12-31"}, {"from_date": "2026-02-30"}, {"to_date": "0001-01-01"},
-           {"from_date": "2026-12-20", "to_date": "2026-12-19"}, {"result": ""}, {"device_id": ""}]
+           {"from_date": "2026-12-20", "to_date": "2026-12-19"}, {"result": ""}, {"device_id": ""},
+           {"action": "\x00"}, {"action": "Code_Job." * 20}, {"entity_type": "%_\\"}, {"entity_id": "\x00"},
+           {"entity_id": "😀" * 100}, {"actor_type": "robot"}, {"actor_id": "1"}]
 
 
 class RouteFuzzer:

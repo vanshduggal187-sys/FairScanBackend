@@ -190,6 +190,30 @@ Repeat scans of a real label (`DUPLICATE_SCAN`, `REVOKED_CODE_SCAN`, `RECALLED_B
 alert per label, type and day, with `scan_count`, `last_scan_id` and `last_scanned_at` in `details`, so one
 copied label scanned in a loop cannot bury the other alerts.
 
+`PATCH /api/v1/admin/alerts/{alert_id}` with `{"status": "ACKNOWLEDGED"}` handles an alert (the Suspicious
+Reports ticket). Needs `20261224090000_alert_status_change.sql` (`fn_change_alert_status`).
+
+- **Status:** `OPEN`, `ACKNOWLEDGED` or `RESOLVED`. Any of the three may follow any other, so a resolved
+  alert can be reopened. `DISMISSED` stays readable on older alerts but is no longer set.
+- **Who:** `SUPER_ADMIN`, `OPERATIONS`, `SUPPORT`; a `VIEWER` gets 403 `ROLE_NOT_ALLOWED`. The database checks
+  the role and status again in the same statement, and the refusal comes before 404.
+- **One call:** the alert is locked, its status set and an `alert.status_change` audit row written (old and
+  new status, admin, IP address, request id); both are saved or neither. Two admins at once take turns.
+  The status it already has: 200 with the alert, nothing written and no audit row.
+- **Answer:** the alert as the list shows it, with the new `status` and `updated_at`.
+- **Scans:** only an `OPEN` alert collects new scans, and the scan checks the status again under the same
+  lock, so after a change away from `OPEN` the next suspicious scan opens a new alert.
+- **Reopening an invalid-code alert:** its scans go to the open alert of the device (or IP address) changed
+  most recently in the last hour, and any update changes `updated_at`. A reopened old alert would take the
+  scans from the one collecting them and split the count, so this is 409 `OPEN_ALERT_EXISTS` while another
+  open alert of the same source has had a scan in the last hour (its id is in the message). The source's
+  advisory lock, the one its scans take, is held during the check, so a scan at the same moment cannot slip
+  in. With nothing collecting, the reopened alert collects the next scans. Label alerts are grouped by
+  `created_at`, which a status change never moves, so reopening them is never refused.
+- **Status codes:** 200; 401 `INVALID_ACCESS_TOKEN`; 403 `ROLE_NOT_ALLOWED`; 404 `ALERT_NOT_FOUND`; 409
+  `OPEN_ALERT_EXISTS`; 422 `VALIDATION_ERROR` (a status outside the three, an unknown field, a malformed
+  `alert_id`); 503 with `Retry-After`.
+
 Needs `20261218090000_invalid_code_alerts.sql` and `20261219150000_group_label_alerts.sql`.
 
 ## QR labels (code generation)
@@ -342,6 +366,35 @@ Every verification scan, linked to its label, product, batch, company and device
 - **Migration** `20261223090000_scan_activity_index.sql`: one index on `(scanned_at DESC, scan_id DESC)` so
   the unfiltered list and date ranges read a few index rows instead of sorting every scan. The API works
   without it, only slower as scans grow.
+
+## Audit Log (admin panel)
+
+`GET /admin/audit-logs` (`SUPER_ADMIN` only): who did what, and when, newest first (`created_at`, then
+`audit_id`), 15 per page by default. `audit_logs` is append-only: each entry is written in the same statement
+as the change it records, and a trigger refuses any update or delete.
+
+- **Actions written today:** `admin.signup`, `admin.login`, `admin.login_failed`, `admin.locked`,
+  `admin.logout`, `admin.refresh_token_reused`, `admin.role_change` (by `SYSTEM`), `alert.status_change`,
+  `batch.create`, `code_job.create` (labels generated), `code_job.revoke` (labels cancelled).
+- **Fields:** `audit_id`, `created_at`, `action`, `actor` (`type`, `id`, `name`, `email`; all null but
+  `type` for `SYSTEM`), `brand` (null for actions outside a company, such as a login), `entity` (`type`, `id`:
+  the record changed), `old_values` / `new_values` (the changed fields or the action's details),
+  `ip_address`, `request_id` (the `X-Request-ID` of the request that did it). Removed admins, users and
+  companies still show: the log is history.
+- **Filters** (all optional, they combine; an empty value means no filter): `action` (exact, capitals are
+  lowered), `actor_type`, `actor_id`, `brand_id`, `entity_type`, `entity_id`, `from_date` / `to_date`
+  (`YYYY-MM-DD`, days in India time, both included), `limit` (1 to 100), `cursor`.
+- **Personal data:** other admins' emails, IP addresses and failed logins, so every other role gets 403
+  `ROLE_NOT_ALLOWED`, and the database checks the role and status again in the same query (a demoted,
+  disabled or removed admin is refused at once).
+- **Values that cannot be sent never break the page:** `old_values` / `new_values` come back null unless
+  they are a JSON object of at most 16 KB, at most 20 levels deep, with no number too long to read. Only a
+  bug could write such a value; the entry itself still shows.
+- **Status codes:** 200 (an empty list when nothing matches); 401 `INVALID_ACCESS_TOKEN`; 403
+  `ROLE_NOT_ALLOWED`; 422 `VALIDATION_ERROR` / `INVALID_CURSOR`; 503 `SERVICE_BUSY` / `SERVICE_UNAVAILABLE`
+  with `Retry-After`.
+- **Migration** `20261223120000_audit_log_index.sql` (applied): one index on `(created_at DESC, audit_id DESC)`,
+  so every page reads only its own rows however long the log grows.
 
 ## Deploying
 

@@ -10,6 +10,7 @@ from app.api.admin_auth import AdminAuthController
 from app.api.admin_batches import AdminBatchesController
 from app.api.admin_code_jobs import AdminCodeJobsController
 from app.api.admin_companies import AdminCompaniesController
+from app.api.admin_audit_logs import AdminAuditLogsController
 from app.api.admin_customer_users import AdminCustomerUsersController
 from app.api.admin_scans import AdminScansController
 from app.api.base_controller import BaseController
@@ -33,6 +34,7 @@ class ApiRouter:
             AdminCompaniesController(),
             AdminBatchesController(),
             AdminCustomerUsersController(),
+            AdminAuditLogsController(),
             AdminScansController(),
         ]
         for controller in self.controllers:

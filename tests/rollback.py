@@ -25,6 +25,10 @@ class PendingMigrations:
                 "SELECT bool_or(strpos(prosrc, 'KEY_REUSED') > 0) AS live FROM pg_proc WHERE proname = 'fn_create_code_job'",
             "20261223090000_scan_activity_index.sql":
                 "SELECT count(*) > 0 AS live FROM pg_indexes WHERE schemaname = 'public' AND indexname = 'idx_scans_time_id'",
+            "20261223120000_audit_log_index.sql":
+                "SELECT count(*) > 0 AS live FROM pg_indexes WHERE schemaname = 'public' AND indexname = 'idx_audit_time_id'",
+            "20261224090000_alert_status_change.sql":
+                "SELECT count(*) > 0 AS live FROM pg_proc WHERE proname = 'fn_change_alert_status'",
         }
 
     def apply(self) -> list[str]:

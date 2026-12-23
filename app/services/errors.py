@@ -162,3 +162,13 @@ class BrandNotFoundError(ServiceError):
 class ScanNotFoundError(ServiceError):
     status_code = 404
     code = "SCAN_NOT_FOUND"
+
+
+class AlertNotFoundError(ServiceError):
+    status_code = 404
+    code = "ALERT_NOT_FOUND"
+
+
+class AlertAlreadyOpenError(ServiceError):
+    status_code = 409
+    code = "OPEN_ALERT_EXISTS"

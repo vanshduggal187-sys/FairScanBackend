@@ -12,6 +12,7 @@ from app.database.batch_repository import BatchRepository
 from app.database.code_job_repository import CodeJobRepository
 from app.database.company_repository import CompanyRepository
 from app.database.connection import Database
+from app.database.audit_log_repository import AuditLogRepository
 from app.database.customer_user_repository import CustomerUserRepository
 from app.database.device_repository import DeviceRepository
 from app.database.errors import DatabaseBusyError, DatabaseUnavailableError
@@ -27,6 +28,7 @@ __all__ = [
     "BatchRepository",
     "CodeJobRepository",
     "CompanyRepository",
+    "AuditLogRepository",
     "CustomerUserRepository",
     "Database",
     "DatabaseBusyError",

@@ -10,6 +10,7 @@ from app.services.batch_service import BatchService
 from app.services.code_job_service import CodeJobService
 from app.services.company_service import CompanyService
 from app.services.container import ServiceContainer
+from app.services.audit_log_service import AuditLogService
 from app.services.customer_user_service import CustomerUserService
 from app.services.device_service import DeviceService
 from app.services.errors import DeviceBlockedError, ServiceError, ServiceUnavailableError
@@ -26,6 +27,7 @@ __all__ = [
     "BatchService",
     "CodeJobService",
     "CompanyService",
+    "AuditLogService",
     "CustomerUserService",
     "DeviceBlockedError",
     "DeviceService",

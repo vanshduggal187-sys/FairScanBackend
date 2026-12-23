@@ -17,6 +17,7 @@ from app.services import (
     BatchService,
     CodeJobService,
     CompanyService,
+    AuditLogService,
     CustomerUserService,
     DeviceService,
     HealthService,
@@ -53,6 +54,9 @@ class ServiceProvider:
 
     def customer_users(self, request: Request) -> CustomerUserService:
         return request.app.state.services.customer_users
+
+    def audit_logs(self, request: Request) -> AuditLogService:
+        return request.app.state.services.audit_logs
 
     def batches(self, request: Request) -> BatchService:
         return request.app.state.services.batches

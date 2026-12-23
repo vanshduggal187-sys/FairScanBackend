@@ -16,3 +16,24 @@ list_alerts:
            OR (created_at, alert_id) < (:before_created_at::timestamptz, :before_alert_id::uuid))
     ORDER BY created_at DESC, alert_id DESC
     LIMIT :row_limit
+
+change_status:
+  description: >
+    Sets one alert's status (OPEN, ACKNOWLEDGED or RESOLVED; any may follow any) and writes its audit_logs row
+    in ONE call to fn_change_alert_status: both are saved or neither. result: CHANGED; UNCHANGED (it already
+    had this status: nothing written); NOT_ALLOWED (the admin is not ACTIVE with an allowed role now, not only
+    in the token: nothing read); NOT_FOUND; OPEN_ALERT_EXISTS (reopening an invalid-code alert while another
+    OPEN alert of the same device or IP address collected a scan in the last hour: open_alert_id is that one,
+    which keeps collecting). The alert is locked, so two admins at once take turns.
+  sql: |
+    SELECT out_result AS result, out_alert_id AS alert_id, out_alert_type AS alert_type, out_severity AS severity,
+           out_status AS status, out_title AS title, out_details AS details, out_brand_id AS brand_id,
+           out_code_id AS code_id, out_scan_id AS scan_id, out_created_at AS created_at,
+           out_updated_at AS updated_at, out_open_alert_id AS open_alert_id
+    FROM public.fn_change_alert_status(
+           p_admin_id      => :admin_id::uuid,
+           p_alert_id      => :alert_id::uuid,
+           p_status        => :status::varchar,
+           p_allowed_roles => :allowed_roles::varchar[],
+           p_ip_address    => :ip_address::inet,
+           p_request_id    => :request_id::varchar)

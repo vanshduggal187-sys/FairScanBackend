@@ -20,6 +20,7 @@ from app.database import (
     BatchRepository,
     CodeJobRepository,
     CompanyRepository,
+    AuditLogRepository,
     CustomerUserRepository,
     Database,
     DeviceRepository,
@@ -32,6 +33,7 @@ from app.services.alert_service import AlertService
 from app.services.batch_service import BatchService
 from app.services.code_job_service import CodeJobService
 from app.services.company_service import CompanyService
+from app.services.audit_log_service import AuditLogService
 from app.services.customer_user_service import CustomerUserService
 from app.services.device_service import DeviceService
 from app.services.health_service import HealthService
@@ -90,6 +92,7 @@ class ServiceContainer:
         self.alerts = AlertService(AlertRepository(db), cursor)
         self.companies = CompanyService(CompanyRepository(db), cursor)
         self.customer_users = CustomerUserService(CustomerUserRepository(db), cursor)
+        self.audit_logs = AuditLogService(AuditLogRepository(db), cursor, timezone=settings.expiry_timezone)
         self.batches = BatchService(BatchRepository(db), cursor, expiry_timezone=settings.expiry_timezone)
         self.scan_activity = ScanActivityService(
             ScanActivityRepository(db), cursor, timezone=settings.expiry_timezone

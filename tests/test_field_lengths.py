@@ -43,6 +43,7 @@ NOT_SAVED = {
     "AdminRefreshRequest.refresh_token", "VerifyRequest.token",
     "query.cursor", "query.q",
     "query.code_serial",  # Scan Activity filter: compared with auth_codes.code_serial
+    "query.action", "query.entity_type", "query.entity_id",  # Audit Log filters: compared with audit_logs
 }
 
 

@@ -2,7 +2,7 @@ from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 AlertType = Literal[
     "DUPLICATE_SCAN",
@@ -15,6 +15,8 @@ AlertType = Literal[
 ]
 AlertSeverity = Literal["LOW", "MEDIUM", "HIGH", "CRITICAL"]
 AlertStatus = Literal["OPEN", "ACKNOWLEDGED", "RESOLVED", "DISMISSED"]
+# what an admin may set; DISMISSED stays readable for older alerts but is no longer set
+SettableAlertStatus = Literal["OPEN", "ACKNOWLEDGED", "RESOLVED"]
 
 
 class AlertListQuery(BaseModel):
@@ -44,3 +46,11 @@ class AlertItem(BaseModel):
 class AlertListResponse(BaseModel):
     items: list[AlertItem]
     next_cursor: str | None  # pass it as `cursor` to get the next page; None on the last page
+
+
+class AlertStatusChange(BaseModel):
+    """PATCH /admin/alerts/{alert_id}. Any status may follow any other, so a resolved alert can be reopened."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    status: SettableAlertStatus = Field(examples=["ACKNOWLEDGED"])
