@@ -157,3 +157,8 @@ class CodeJobNotFoundError(ServiceError):
 class BrandNotFoundError(ServiceError):
     status_code = 404
     code = "BRAND_NOT_FOUND"
+
+
+class ScanNotFoundError(ServiceError):
+    status_code = 404
+    code = "SCAN_NOT_FOUND"

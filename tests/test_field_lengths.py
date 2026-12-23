@@ -42,6 +42,7 @@ NOT_SAVED = {
     "AdminSignupRequest.password", "AdminLoginRequest.email", "AdminLoginRequest.password",
     "AdminRefreshRequest.refresh_token", "VerifyRequest.token",
     "query.cursor", "query.q",
+    "query.code_serial",  # Scan Activity filter: compared with auth_codes.code_serial
 }
 
 

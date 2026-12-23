@@ -19,6 +19,7 @@ from app.services import (
     CompanyService,
     DeviceService,
     HealthService,
+    ScanActivityService,
     ScanService,
 )
 
@@ -51,6 +52,9 @@ class ServiceProvider:
 
     def batches(self, request: Request) -> BatchService:
         return request.app.state.services.batches
+
+    def scan_activity(self, request: Request) -> ScanActivityService:
+        return request.app.state.services.scan_activity
 
     def current_admin(
         self,

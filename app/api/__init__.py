@@ -10,6 +10,7 @@ from app.api.admin_auth import AdminAuthController
 from app.api.admin_batches import AdminBatchesController
 from app.api.admin_code_jobs import AdminCodeJobsController
 from app.api.admin_companies import AdminCompaniesController
+from app.api.admin_scans import AdminScansController
 from app.api.base_controller import BaseController
 from app.api.devices import DeviceController
 from app.api.health import HealthController
@@ -30,6 +31,7 @@ class ApiRouter:
             AdminCodeJobsController(),
             AdminCompaniesController(),
             AdminBatchesController(),
+            AdminScansController(),
         ]
         for controller in self.controllers:
             self.router.include_router(controller.router)

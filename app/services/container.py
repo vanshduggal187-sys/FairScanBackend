@@ -23,6 +23,7 @@ from app.database import (
     Database,
     DeviceRepository,
     HealthRepository,
+    ScanActivityRepository,
     ScanRepository,
 )
 from app.services.admin_auth_service import AdminAuthService
@@ -36,6 +37,7 @@ from app.services.label_pack import LabelPackBuilder
 from app.services.label_pdf import LabelPdfBuilder, SheetPlanner
 from app.services.page_cursor import PageCursor
 from app.services.rate_limiter import AuthLimits, ClientNetwork, RateLimiter, ScanLimits
+from app.services.scan_activity_service import ScanActivityService
 from app.services.scan_response_builder import ScanResponseBuilder
 from app.services.scan_service import ScanService
 
@@ -86,6 +88,9 @@ class ServiceContainer:
         self.alerts = AlertService(AlertRepository(db), cursor)
         self.companies = CompanyService(CompanyRepository(db), cursor)
         self.batches = BatchService(BatchRepository(db), cursor, expiry_timezone=settings.expiry_timezone)
+        self.scan_activity = ScanActivityService(
+            ScanActivityRepository(db), cursor, timezone=settings.expiry_timezone
+        )
         renderer = QrLabelRenderer(qr_size_mm=settings.label_qr_size_mm)
         self.code_jobs = CodeJobService(
             CodeJobRepository(db),

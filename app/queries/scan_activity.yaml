@@ -1,0 +1,100 @@
+# Queries used by app/database/scan_activity_repository.py (the Scan Activity screen of the admin panel).
+#
+# Scans are read with the label, product, batch, brand and device they belong to. Removed (soft-deleted)
+# brands and products still show: a scan is history, and their labels stay in circulation.
+
+list_scans:
+  description: >
+    Scans newest first (scanned_at, then scan_id), optionally filtered. Keyset paging: the page starts
+    after (before_scanned_at, before_scan_id), so it stays stable while new scans arrive; fetch one row
+    more than the page size to know whether a next page exists. code_serial matches as typed or in
+    capitals (generated serials are capitals; an imported one may not be), through the unique index.
+    scanned_from / scanned_before are the start of the first day and of the day after the last one.
+    Scans of a made-up code (INVALID_CODE) have no label, product, batch or brand.
+  sql: |
+    SELECT s.scan_id, s.scan_ref, s.scanned_at, s.scan_result, s.scan_sequence_no, s.scan_channel,
+           s.city, s.country_code,
+           d.device_id, d.platform AS device_platform,
+           c.code_serial, c.status AS code_status,
+           p.product_id, p.sku, p.product_name,
+           bt.batch_id, bt.batch_number, bt.expiry_date, bt.status AS batch_status,
+           br.brand_id, br.brand_code, br.brand_name
+    FROM public.scan_events s
+    LEFT JOIN public.auth_codes c       ON c.code_id = s.code_id
+    LEFT JOIN public.products p         ON p.product_id = c.product_id
+    LEFT JOIN public.product_batches bt ON bt.batch_id = c.batch_id
+    LEFT JOIN public.brands br          ON br.brand_id = s.brand_id
+    LEFT JOIN public.consumer_devices d ON d.device_id = s.device_id
+    WHERE (:result::varchar IS NULL OR s.scan_result = :result::varchar)
+      AND (:channel::varchar IS NULL OR s.scan_channel = :channel::varchar)
+      AND (:brand_id::uuid IS NULL OR s.brand_id = :brand_id::uuid)
+      AND (:product_id::uuid IS NULL OR c.product_id = :product_id::uuid)
+      AND (:batch_id::uuid IS NULL OR c.batch_id = :batch_id::uuid)
+      AND (:code_serial::varchar IS NULL OR s.code_id IN (
+               SELECT l.code_id FROM public.auth_codes l
+               WHERE l.code_serial IN (:code_serial::varchar, upper(:code_serial::varchar))))
+      AND (:device_id::uuid IS NULL OR s.device_id = :device_id::uuid)
+      AND (:scanned_from::timestamptz IS NULL OR s.scanned_at >= :scanned_from::timestamptz)
+      AND (:scanned_before::timestamptz IS NULL OR s.scanned_at < :scanned_before::timestamptz)
+      AND (:before_scanned_at::timestamptz IS NULL
+           OR (s.scanned_at, s.scan_id) < (:before_scanned_at::timestamptz, :before_scan_id::bigint))
+    ORDER BY s.scanned_at DESC, s.scan_id DESC
+    LIMIT :row_limit
+
+scan_detail:
+  description: >
+    One scan with what a fraud check needs: network, GPS, device, the label's history and its newest 10
+    alerts. Always returns one row. allowed: the admin is ACTIVE with an allowed role now, not only in the
+    token (IP address and location are personal data). scan_id NULL: no such scan, or not allowed.
+    gps_accuracy_m comes from metadata, which a client can also fill without a location: it is shown
+    only for a scan with coordinates, and only when it is a number from 0 to 100 km (CASE, so nothing
+    else is ever cast).
+  sql: |
+    WITH admin AS (
+        SELECT platform_admin_id
+        FROM public.platform_admins
+        WHERE platform_admin_id = :admin_id::uuid
+          AND deleted_at IS NULL
+          AND status = 'ACTIVE'
+          AND role = ANY (:allowed_roles::varchar[])
+    )
+    SELECT EXISTS (SELECT 1 FROM admin) AS allowed, found.*
+    FROM (SELECT 1) AS one
+    LEFT JOIN LATERAL (
+        SELECT s.scan_id, s.scan_ref, s.scanned_at, s.scan_result, s.scan_sequence_no, s.scan_channel,
+               s.city, s.country_code,
+               d.device_id, d.platform AS device_platform, d.device_model, d.app_version, d.is_blocked,
+               d.created_at AS device_first_seen_at, d.last_seen_at AS device_last_seen_at,
+               c.code_serial, c.status AS code_status, c.total_scan_count, c.consumed_at, c.consumed_scan_id,
+               p.product_id, p.sku, p.product_name,
+               bt.batch_id, bt.batch_number, bt.expiry_date, bt.status AS batch_status,
+               br.brand_id, br.brand_code, br.brand_name,
+               host(s.ip_address) AS ip_address, s.user_agent, s.latitude, s.longitude,
+               CASE
+                   WHEN s.latitude IS NULL THEN NULL
+                   WHEN jsonb_typeof(s.metadata -> 'gps_accuracy_m') IS DISTINCT FROM 'number' THEN NULL
+                   WHEN (s.metadata ->> 'gps_accuracy_m')::numeric NOT BETWEEN 0 AND 100000 THEN NULL
+                   ELSE round((s.metadata ->> 'gps_accuracy_m')::numeric, 1)
+               END AS gps_accuracy_m,
+               coalesce(al.alerts, '[]'::jsonb) AS label_alerts
+        FROM public.scan_events s
+        LEFT JOIN public.auth_codes c       ON c.code_id = s.code_id
+        LEFT JOIN public.products p         ON p.product_id = c.product_id
+        LEFT JOIN public.product_batches bt ON bt.batch_id = c.batch_id
+        LEFT JOIN public.brands br          ON br.brand_id = s.brand_id
+        LEFT JOIN public.consumer_devices d ON d.device_id = s.device_id
+        LEFT JOIN LATERAL (
+            SELECT jsonb_agg(jsonb_build_object(
+                       'alert_id', a.alert_id, 'alert_type', a.alert_type, 'severity', a.severity,
+                       'status', a.status, 'title', a.title,
+                       'created_at', a.created_at, 'updated_at', a.updated_at)
+                   ORDER BY a.created_at DESC, a.alert_id DESC) AS alerts
+            FROM (SELECT fa.alert_id, fa.alert_type, fa.severity, fa.status, fa.title, fa.created_at, fa.updated_at
+                  FROM public.fraud_alerts fa
+                  WHERE fa.code_id = s.code_id
+                  ORDER BY fa.created_at DESC, fa.alert_id DESC
+                  LIMIT 10) a
+        ) al ON true
+        WHERE s.scan_id = :scan_id::bigint
+          AND EXISTS (SELECT 1 FROM admin)
+    ) found ON true

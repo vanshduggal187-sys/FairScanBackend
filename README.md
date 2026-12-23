@@ -285,6 +285,32 @@ copies and revoked labels, all through the real services):
 products that already have labels are skipped. The label tokens are never saved, so these labels cannot
 be printed.
 
+## Scan Activity (admin panel)
+
+Every verification scan, linked to its label, product, batch, company and device.
+
+| Endpoint | Who | Does |
+|---|---|---|
+| `GET /admin/scans` | Every admin role | Scans newest first (`scanned_at`, then `scan_id`), one page at a time |
+| `GET /admin/scans/{scan_id}` | `SUPER_ADMIN`, `OPERATIONS`, `SUPPORT` | One scan with IP address, browser, GPS, device, the label's history and its newest 10 alerts |
+
+- **Filters** (all optional, they combine; an empty value means no filter): `result`, `channel`, `brand_id`,
+  `product_id`, `batch_id`, `code_serial` (one label's history; typed in small letters it still matches),
+  `device_id` (every scan from one phone), `from_date` / `to_date` (`YYYY-MM-DD`, days in India time, both
+  included), `limit` (1 to 100, default 50), `cursor`. A filter that matches nothing is 200 with an empty list.
+- **Personal data:** the list carries only city and country. IP address, user agent and GPS are only in
+  the detail, and the database checks the role again (a demoted or removed admin gets 403 at once).
+  GPS accuracy that a client wrote into `metadata` is shown only for a scan with coordinates and only
+  when it is a number from 0 to 100 km.
+- A made-up code (`INVALID_CODE`) has `label`, `product`, `batch`, `brand` and `scan_number` null. Removed
+  companies and products still show: a scan is history.
+- **Status codes:** 200; 401 `INVALID_ACCESS_TOKEN`; 403 `ROLE_NOT_ALLOWED` (detail only); 404
+  `SCAN_NOT_FOUND`; 422 `VALIDATION_ERROR` / `INVALID_CURSOR`; 503 `SERVICE_BUSY` / `SERVICE_UNAVAILABLE`
+  with `Retry-After`.
+- **Migration** `20261223090000_scan_activity_index.sql`: one index on `(scanned_at DESC, scan_id DESC)` so
+  the unfiltered list and date ranges read a few index rows instead of sorting every scan. The API works
+  without it, only slower as scans grow.
+
 ## Deploying
 
 - `CORS_ALLOWED_ORIGINS`: the addresses of the verify page, admin panel and customer portal. Without

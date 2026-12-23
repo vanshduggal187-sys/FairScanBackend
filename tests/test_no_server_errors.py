@@ -70,7 +70,10 @@ VALID_BODIES: dict[str, dict[str, Any]] = {
 RAW_BODIES = [b"", b"{", b"null", b"[]", b'"x"', b"\xff\xfe", b'{"a":' * 3000 + b"1" + b"}" * 3000,
               b"[" * 100_000, json.dumps({"metadata": LONE_SURROGATE}).encode()]
 QUERIES = [{"limit": "-1"}, {"limit": "1e9"}, {"limit": "99999999999999999999999"}, {"cursor": "%00"},
-           {"cursor": "[" * 5000}, {"q": "%_\\"}, {"q": "\x00"}, {"status": "x" * 10_000}, {"unknown": "1"}]
+           {"cursor": "[" * 5000}, {"q": "%_\\"}, {"q": "\x00"}, {"status": "x" * 10_000}, {"unknown": "1"},
+           {"code_serial": "\x00"}, {"code_serial": "%_\\"}, {"code_serial": "😀" * 64}, {"brand_id": "%00"},
+           {"from_date": "9999-12-31"}, {"from_date": "2026-02-30"}, {"to_date": "0001-01-01"},
+           {"from_date": "2026-12-20", "to_date": "2026-12-19"}, {"result": ""}, {"device_id": ""}]
 
 
 class RouteFuzzer:
@@ -87,7 +90,8 @@ class RouteFuzzer:
     def requests(self, route: APIRoute) -> Iterator[tuple[str, str, dict[str, Any]]]:
         """(method, url, request options) for every bad input of this route."""
         for method in sorted(route.methods):
-            path_values = (str(uuid4()), "not-a-uuid", "%00", "x" * 5000) if "{" in route.path else ("",)
+            path_values = (str(uuid4()), "not-a-uuid", "%00", "x" * 5000, "1", str(2**63 - 1), str(2**63)) \
+                if "{" in route.path else ("",)
             for path_value in path_values:
                 url = re.sub(r"\{\w+\}", lambda _: path_value, route.path)
                 for headers in ({}, self.admin, {"Authorization": "Bearer " + "x" * 10_000},

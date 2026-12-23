@@ -16,6 +16,7 @@ from app.database.device_repository import DeviceRepository
 from app.database.errors import DatabaseBusyError, DatabaseUnavailableError
 from app.database.health_repository import HealthRepository
 from app.database.query_store import Query, QueryError, QueryLoader, QueryStore
+from app.database.scan_activity_repository import ScanActivityRepository
 from app.database.scan_repository import ScanRepository
 
 __all__ = [
@@ -34,5 +35,6 @@ __all__ = [
     "QueryError",
     "QueryLoader",
     "QueryStore",
+    "ScanActivityRepository",
     "ScanRepository",
 ]
