@@ -71,27 +71,28 @@ class LabelPackBuilder:
         "light background, and never print the QR smaller than {size} mm.\n"
     )
 
-    def __init__(self, renderer: QrLabelRenderer, *, qr_size_mm: float, timezone: str = "UTC") -> None:
+    def __init__(self, renderer: QrLabelRenderer, *, timezone: str = "UTC") -> None:
         self._renderer = renderer
-        self._qr_size_mm = qr_size_mm
         self._timezone = ZoneInfo(timezone)  # same clock as the job_reference date (expiry.timezone)
 
-    def build(self, job: dict[str, Any], labels: list[PrintedLabel]) -> LabelPack:
+    def build(self, job: dict[str, Any], labels: list[PrintedLabel], *, qr_size_mm: float) -> LabelPack:
+        """qr_size_mm: the printed QR without its quiet zone, as the request chose it."""
         reference = job["job_reference"]
         stamp = self._zip_time(job["created_at"])
-        svgs = [self._renderer.svg(label.qr, label.serial) for label in labels]
+        renderer = self._renderer.sized(qr_size_mm)
+        svgs = [renderer.svg(label.qr, label.serial) for label in labels]
 
         out = io.BytesIO()
         with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
             pack = ZipFolder(archive, reference, stamp)
-            pack.add("README.txt", self.README.format(size=self._format_mm(self._qr_size_mm)))
+            pack.add("README.txt", self.README.format(size=self._format_mm(qr_size_mm)))
             pack.add("codes.csv", self._csv(labels))
             for label, svg in zip(labels, svgs, strict=True):
                 pack.add(f"labels/{label.serial}.svg", svg)
                 if label.png is not None:
                     pack.add(f"png/{label.serial}.png", label.png, compress=False)  # PNG is already compressed
             pack.add("print_sheet.html", self._sheet(job, svgs))
-            pack.add("job.json", json.dumps(self._summary(job, labels), indent=2, default=str))
+            pack.add("job.json", json.dumps(self._summary(job, labels, qr_size_mm), indent=2, default=str))
         return LabelPack(
             job_id=str(job["job_id"]),
             job_reference=reference,
@@ -123,7 +124,7 @@ class LabelPackBuilder:
             f"<div class=\"grid\">{cells}</div></body></html>"
         )
 
-    def _summary(self, job: dict[str, Any], labels: list[PrintedLabel]) -> dict[str, Any]:
+    def _summary(self, job: dict[str, Any], labels: list[PrintedLabel], qr_size_mm: float) -> dict[str, Any]:
         return {
             "job_id": job["job_id"],
             "job_reference": job["job_reference"],
@@ -137,7 +138,7 @@ class LabelPackBuilder:
             "qr": {
                 "symbology": "QR (ISO/IEC 18004)",
                 "error_correction": "M or higher",
-                "size_mm": self._qr_size_mm,
+                "size_mm": qr_size_mm,
                 "quiet_zone_modules": QrLabelRenderer.QUIET_ZONE,
             },
         }

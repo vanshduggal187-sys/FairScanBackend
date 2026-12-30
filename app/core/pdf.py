@@ -60,6 +60,16 @@ class PdfPage:
         path = "".join(f"{column} {row} {length} 1 re\n" for column, row, length in runs)
         self._parts.append(f"q {unit_mm:.6f} 0 0 {unit_mm:.6f} {x_mm:.4f} {y_mm:.4f} cm\n{path}f Q\n".encode("ascii"))
 
+    def rectangle(self, x_mm: float, y_mm: float, width_mm: float, height_mm: float, *,
+                  line_mm: float, gray: float = 0.0) -> None:
+        """The outline of a rectangle; gray 0 is black, 1 is white."""
+        self._parts.append(f"q {gray:.3f} G {line_mm:.4f} w {x_mm:.4f} {y_mm:.4f} {width_mm:.4f} {height_mm:.4f} re S Q\n"
+                           .encode("ascii"))
+
+    def line(self, x1_mm: float, y1_mm: float, x2_mm: float, y2_mm: float, *, line_mm: float, gray: float = 0.0) -> None:
+        self._parts.append(f"q {gray:.3f} G {line_mm:.4f} w {x1_mm:.4f} {y1_mm:.4f} m {x2_mm:.4f} {y2_mm:.4f} l S Q\n"
+                           .encode("ascii"))
+
     def write(self, text: str, *, x_mm: float, baseline_mm: float, size_mm: float) -> None:
         start = f"BT /F1 {size_mm:.4f} Tf 1 0 0 -1 {x_mm:.4f} {baseline_mm:.4f} Tm ".encode("ascii")
         self._parts.append(start + self._text.literal(text) + b" Tj ET\n")

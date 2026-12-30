@@ -44,6 +44,7 @@ NOT_SAVED = {
     "query.cursor", "query.q",
     "query.code_serial",  # Scan Activity filter: compared with auth_codes.code_serial
     "query.action", "query.entity_type", "query.entity_id",  # Audit Log filters: compared with audit_logs
+    "LayoutPreviewRequest.serial_prefix",  # only measured for the layout preview, never stored
 }
 
 

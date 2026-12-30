@@ -16,6 +16,7 @@ from app.services.device_service import DeviceService
 from app.services.errors import DeviceBlockedError, ServiceError, ServiceUnavailableError
 from app.services.health_service import HealthService
 from app.services.page_cursor import PageCursor
+from app.services.print_layout_service import PrintLayoutService
 from app.services.request_context import RequestContext
 from app.services.scan_activity_service import ScanActivityService
 from app.services.scan_response_builder import ScanResponseBuilder
@@ -33,6 +34,7 @@ __all__ = [
     "DeviceService",
     "HealthService",
     "PageCursor",
+    "PrintLayoutService",
     "RequestContext",
     "ScanActivityService",
     "ScanResponseBuilder",

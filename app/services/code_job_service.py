@@ -1,3 +1,6 @@
+import logging
+import re
+from collections.abc import Callable
 from typing import Any, NoReturn
 from uuid import UUID
 
@@ -23,12 +26,14 @@ from app.services.errors import (
     FieldNotValidError,
     IdempotencyKeyReusedError,
     LabelsNotAllowedError,
+    PrintFileFailedError,
     ProductNotFoundError,
     QuantityTooLargeError,
     RoleNotAllowedError,
     SerialRangeUnavailableError,
     ServiceError,
 )
+from app.services.label_layout import LabelLayoutPlanner
 from app.services.label_pack import LabelPack, LabelPackBuilder, PrintedLabel
 from app.services.label_pdf import LabelPdfBuilder
 from app.services.page_cursor import PageCursor
@@ -49,6 +54,9 @@ class CodeJobService:
     # From this many labels the QR work (about 5 ms each) costs more than one round trip (about 0.3 s),
     # so the product, batch and role are checked first: a wrong id is refused before seconds of work.
     CHECK_FIRST_FROM = 100
+    # print settings only a PDF can honour; the ZIP takes qr_size_mm alone
+    PDF_ONLY_FIELDS = ("layout", "sheet", "custom_sheet", "start_position", "per_page", "cut_lines", "roll_label",
+                       "offset_x_mm", "offset_y_mm")
 
     _REFUSALS: dict[str, tuple[type[ServiceError], str]] = {
         "NOT_ALLOWED": (RoleNotAllowedError, "Your account may not generate labels. Ask a super admin."),
@@ -73,6 +81,7 @@ class CodeJobService:
         renderer: QrLabelRenderer,
         packs: LabelPackBuilder,
         pdfs: LabelPdfBuilder,
+        planner: LabelLayoutPlanner,
         *,
         verify_base_url: str,
         max_quantity: int,
@@ -85,6 +94,10 @@ class CodeJobService:
         self._renderer = renderer
         self._packs = packs
         self._pdfs = pdfs
+        self._planner = planner
+        self._log = logging.getLogger(__name__)
+        # fn_create_code_job's default prefix keeps these characters of brand_code (at most 20), then "-YYMM-"
+        self._not_in_prefix = re.compile(r"[^A-Za-z0-9-]")
         self._link_prefix = f"{verify_base_url.rstrip('/')}/v/"
         self._max_quantity = max_quantity
         self._timezone = timezone
@@ -98,22 +111,68 @@ class CodeJobService:
         idempotency_key: str | None = None,
     ) -> LabelPack:
         """The labels as a ZIP: codes.csv and one image per label, for print shops."""
-        if request.layout is not None:  # refused before labels exist that would have to be revoked
-            raise FieldNotValidError("layout", "Only a PDF has a layout. Send Accept: application/pdf, or leave it out.")
-        job, labels = self._make(request, admin, context, idempotency_key, with_png=request.include_png)
-        return self._packs.build(job, labels)
+        for field in self.PDF_ONLY_FIELDS:  # refused before labels exist that would have to be revoked
+            if getattr(request, field) is not None:
+                raise FieldNotValidError(field, "Only a PDF takes this print setting. Send Accept: application/pdf, "
+                                                "or leave it out (a ZIP takes qr_size_mm only).")
+        size = request.qr_size_mm or self._planner.default_qr_size_mm
+        job, labels = self._make(request, admin, context, idempotency_key,
+                                 png=self._renderer.sized(size) if request.include_png else None)
+        return self._print_file(job, lambda: self._packs.build(job, labels, qr_size_mm=size))
 
     def create_pdf(
         self,
-        request: LabelPdfRequest,
+        request: LabelPdfRequest | CodeJobRequest,
         admin: AdminPrincipal,
         context: RequestContext,
         *,
         idempotency_key: str | None = None,
     ) -> LabelPack:
-        """The labels as one PDF to view, print or save."""
-        job, labels = self._make(request, admin, context, idempotency_key, with_png=False)
-        return self._pdfs.build(job, labels, layout=request.layout)
+        """The labels as one PDF to view, print or save, laid out as the request's print settings say."""
+        self._check(request, admin)  # a refused role or quantity is told before a wrong print setting
+        typed = request.serial_prefix
+        # a layout that cannot print is refused before any database call and before labels exist
+        layout = self._planner.plan(request, serial_length=self._serial_length(typed) if typed else None)
+        checked = typed is None and self._planner.depends_on_serial(request)
+        if checked:
+            # On plain A4 and a bare roll a long serial widens the label, and the default serial holds the brand
+            # code: the check-only call reads it, so the layout is final before the codes exist.
+            ready = self._call_create(request, admin, context, idempotency_key, token_hashes=[])
+            self._expect(ready, "READY", request)
+            layout = self._planner.plan(request, serial_length=self._serial_length(self._default_prefix(ready)))
+        job, labels = self._make(request, admin, context, idempotency_key, png=None, checked=checked)
+        return self._print_file(job, lambda: self._pdfs.build(job, labels, layout))
+
+    def _serial_length(self, prefix: str) -> int:
+        return len(prefix) + self.SERIAL_DIGITS
+
+    def _default_prefix(self, ready: dict[str, Any]) -> str:
+        """The prefix fn_create_code_job gives a job without serial_prefix: <brand_code>-<YYMM>- (only its length
+        matters here; should the brand code change before the job is made, its serials print smaller, never cut)."""
+        brand = self._not_in_prefix.sub("", ready.get("brand_code") or "").upper()[:20] or "FS"
+        return f"{brand}-YYMM-"
+
+    def _print_file(self, job: dict[str, Any], build: Callable[[], LabelPack]) -> LabelPack:
+        """The error boundary after the labels exist: whatever fails while drawing, the admin is told which job
+        to revoke, since its labels are live but their only copy could not be sent."""
+        try:
+            return build()
+        except Exception as exc:  # noqa: BLE001 - any failure here leaves live labels without a file
+            reference = job["job_reference"]
+            self._log.exception("print file of code job %s could not be made", reference)
+            raise PrintFileFailedError(
+                f"Labels were generated as job {reference}, but their print file could not be made. "
+                f"Revoke job {reference} and generate the labels again."
+            ) from exc
+
+    def _check(self, request: LabelRequest, admin: AdminPrincipal) -> None:
+        """The answers that need no database: the role from the token (the database checks again) and the quantity."""
+        if admin.role not in self.ALLOWED_ROLES:
+            raise RoleNotAllowedError(self._REFUSALS["NOT_ALLOWED"][1])
+        if request.quantity > self._max_quantity:
+            raise QuantityTooLargeError(
+                f"At most {self._max_quantity} labels per request. Split larger print runs into several jobs."
+            )
 
     def _make(
         self,
@@ -122,24 +181,21 @@ class CodeJobService:
         context: RequestContext,
         idempotency_key: str | None,
         *,
-        with_png: bool,
+        png: QrLabelRenderer | None,
+        checked: bool = False,
     ) -> tuple[dict[str, Any], list[PrintedLabel]]:
-        """A new job and its labels. With an idempotency_key, the same request sent again (its answer was
-        lost) makes no second job: it is refused with the job already made, whose file cannot be sent twice."""
-        if admin.role not in self.ALLOWED_ROLES:  # fast answer from the token; the database checks again
-            raise RoleNotAllowedError(self._REFUSALS["NOT_ALLOWED"][1])
-        if request.quantity > self._max_quantity:
-            raise QuantityTooLargeError(
-                f"At most {self._max_quantity} labels per request. Split larger print runs into several jobs."
-            )
+        """A new job and its labels; png draws a PNG copy of each at the request's size. With an idempotency_key,
+        the same request sent again (its answer was lost) makes no second job: it is refused with the job already
+        made, whose file cannot be sent twice. checked: the check-only call has already answered READY."""
+        self._check(request, admin)
 
-        if request.quantity >= self.CHECK_FIRST_FROM:
+        if request.quantity >= self.CHECK_FIRST_FROM and not checked:
             self._expect(self._call_create(request, admin, context, idempotency_key, token_hashes=[]), "READY", request)
 
         tokens = [self._tokens.new_token() for _ in range(request.quantity)]
         links = [self._link_prefix + token for token in tokens]
         codes = [self._renderer.encode(link) for link in links]  # the slow step, before the database
-        pngs = [self._renderer.png(code) for code in codes] if with_png else [None] * len(codes)
+        pngs = [png.png(code) for code in codes] if png is not None else [None] * len(codes)
 
         job = self._call_create(
             request, admin, context, idempotency_key, token_hashes=[self._hasher.hash(t) for t in tokens]

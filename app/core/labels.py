@@ -25,6 +25,15 @@ class QrLabelRenderer:
     def __init__(self, *, qr_size_mm: float) -> None:
         self._qr_size_mm = qr_size_mm
 
+    @property
+    def qr_size_mm(self) -> float:
+        """Printed width of the QR without its quiet zone."""
+        return self._qr_size_mm
+
+    def sized(self, qr_size_mm: float) -> "QrLabelRenderer":
+        """The same renderer drawing at another size (encoding does not depend on the size)."""
+        return self if qr_size_mm == self._qr_size_mm else QrLabelRenderer(qr_size_mm=qr_size_mm)
+
     def encode(self, link: str) -> segno.QRCode:
         """The slow step (about 5 ms: it tries all 8 masks and keeps the easiest to read)."""
         return segno.make_qr(link, error=self.ERROR_LEVEL)  # always a full QR, never a Micro QR

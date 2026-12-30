@@ -14,9 +14,13 @@ from app.schemas.code_jobs import (
     CodeJobRevokeRequest,
     CodeJobRevokeResponse,
     LabelPdfRequest,
+    LayoutPreview,
+    LayoutPreviewRequest,
+    PrintSettings,
+    SheetPresetList,
 )
 from app.schemas.common import ErrorResponse
-from app.services import CodeJobService
+from app.services import CodeJobService, PrintLayoutService
 from app.services.label_pack import LabelPack
 
 
@@ -49,6 +53,31 @@ class AdminCodeJobsController(BaseController):
                     **self._errors(401, 403, 404, 409, 422, 500, 503),
                 },
             )
+        # the print settings panel; registered before /{job_id}, which would take "sheets" for a job id
+        self.router.add_api_route(
+            "/sheets",
+            self.sheets,
+            methods=["GET"],
+            response_model=SheetPresetList,
+            responses=self._errors(401, 403, 500),
+        )
+        self.router.add_api_route(
+            "/layout",
+            self.layout,
+            methods=["POST"],
+            response_model=LayoutPreview,
+            responses=self._errors(401, 403, 422, 500),
+        )
+        self.router.add_api_route(
+            "/test-page",
+            self.test_page,
+            methods=["POST"],
+            response_class=Response,
+            responses={
+                200: {"content": {"application/pdf": {}}, "description": "One page showing where each label prints."},
+                **self._errors(401, 403, 422, 500),
+            },
+        )
         self.router.add_api_route(
             "",
             self.list_jobs,
@@ -94,9 +123,8 @@ class AdminCodeJobsController(BaseController):
         IDEMPOTENCY_KEY_REUSED, and the key of a job revoked since gets 409 CODE_JOB_CANCELLED.
         """
         context = self.request_context(request)
-        if "application/pdf" in request.headers.get("accept", "").lower():
-            pdf_request = LabelPdfRequest(**body.model_dump(exclude={"include_png"}, exclude_none=True))
-            return self._file(service.create_pdf(pdf_request, admin, context, idempotency_key=idempotency_key), "attachment")
+        if "application/pdf" in request.headers.get("accept", "").lower():  # include_png means nothing to a PDF
+            return self._file(service.create_pdf(body, admin, context, idempotency_key=idempotency_key), "attachment")
         return self._file(service.create(body, admin, context, idempotency_key=idempotency_key), "attachment")
 
     def view_pdf(
@@ -136,6 +164,53 @@ class AdminCodeJobsController(BaseController):
         """
         return self._file(
             service.create_pdf(body, admin, self.request_context(request), idempotency_key=idempotency_key), "attachment"
+        )
+
+    def sheets(
+        self,
+        response: Response,
+        admin: Annotated[AdminPrincipal, Depends(provider.current_admin)],
+        service: Annotated[PrintLayoutService, Depends(provider.print_layouts)],
+    ) -> SheetPresetList:
+        """The sticker sheet presets for the print settings panel, with the largest QR each sticker takes.
+
+        Needs SUPER_ADMIN or OPERATIONS. For another sheet, send its measurements as `custom_sheet`.
+        """
+        response.headers["Cache-Control"] = "private, max-age=3600"  # the presets change only with a deploy
+        return service.sheets(admin)
+
+    def layout(
+        self,
+        body: LayoutPreviewRequest,
+        admin: Annotated[AdminPrincipal, Depends(provider.current_admin)],
+        service: Annotated[PrintLayoutService, Depends(provider.print_layouts)],
+    ) -> LayoutPreview:
+        """Preview the print file of these settings: labels per page, pages, and the QR sizes the paper allows.
+
+        Makes no labels and needs no database. Needs SUPER_ADMIN or OPERATIONS. A setting that cannot print is
+        422 naming the field, with the same message /view and /download would give.
+        """
+        return service.preview(body, admin)
+
+    def test_page(
+        self,
+        body: PrintSettings,
+        admin: Annotated[AdminPrincipal, Depends(provider.current_admin)],
+        service: Annotated[PrintLayoutService, Depends(provider.print_layouts)],
+    ) -> Response:
+        """A one-page PDF on plain paper showing where each label of these settings will print: sticker outlines,
+        a crossed box for each QR and "TEST n" for each serial. Nothing on it scans and no labels are made.
+
+        Hold it against a sticker sheet up to the light; if the marks are off, change offset_x_mm/offset_y_mm.
+        """
+        return Response(
+            content=service.test_page(body, admin),
+            media_type="application/pdf",
+            headers={
+                "Content-Disposition": 'inline; filename="fairscan-test-page.pdf"',
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+            },
         )
 
     def _file(self, pack: LabelPack, disposition: str) -> Response:

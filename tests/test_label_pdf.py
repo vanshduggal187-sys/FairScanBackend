@@ -8,7 +8,7 @@ from uuid import UUID, uuid4
 import pytest
 
 from app.core.pdf import PdfText
-from app.services.label_pdf import SheetPlanner
+from app.schemas.code_jobs import PrintSettings
 from test_code_jobs import LINK, Decoders, Harness, body
 
 VIEW = "/api/v1/admin/code-jobs/view"
@@ -170,15 +170,16 @@ def test_roll_has_one_label_per_page_and_no_footer(api: Harness) -> None:
     assert all(20 < side < 45 for box in pdf.boxes for side in box)
 
 
-@pytest.mark.parametrize("cell_width", [20.0, 26.5, 43.2, 95.0, 189.0, 190.0])
-def test_labels_stay_on_the_paper_and_never_overlap(cell_width: float) -> None:
-    sheet = SheetPlanner().plan("A4", cell_width, 30.0)
-    places = [sheet.position(slot) for slot in range(sheet.per_page)]
+@pytest.mark.parametrize("qr_size", [20, 20.5, 22.5, 25, 30, 33.5, 40, 50, 60])
+def test_labels_stay_on_the_paper_and_never_overlap(api: Harness, qr_size: float) -> None:
+    sheet = api.planner.plan(PrintSettings(qr_size_mm=qr_size))
+    width, height = sheet.label_width, sheet.label_height
+    places = [sheet.box(slot) for slot in range(sheet.per_page)]
     assert len(set(places)) == sheet.per_page
     for x, y in places:
-        assert 10 - 1e-9 <= x and x + cell_width <= 200 + 1e-9 and 10 <= y and y + 30 <= 297 - 15 + 1e-9
+        assert 10 - 1e-9 <= x and x + width <= 200 + 1e-9 and 10 <= y and y + height <= 297 - 15 + 1e-9
     for (x1, y1), (x2, y2) in zip(places, places[1:], strict=False):
-        assert x2 - x1 >= cell_width + 4 - 1e-9 or y2 - y1 >= 34 - 1e-9
+        assert x2 - x1 >= width + 4 - 1e-9 or y2 - y1 >= height + 4 - 1e-9
 
 
 def test_the_longest_serial_is_printed_whole(api: Harness) -> None:

@@ -128,6 +128,13 @@ class SerialRangeUnavailableError(ServiceError):
     code = "SERIAL_RANGE_UNAVAILABLE"
 
 
+class PrintFileFailedError(ServiceError):
+    """The labels exist, but their print file could not be made: the job must be revoked. Never expected."""
+
+    status_code = 500
+    code = "PRINT_FILE_FAILED"
+
+
 class CodeJobRepeatedError(ServiceError):
     """This Idempotency-Key already made a job; its print file cannot be sent a second time."""
 

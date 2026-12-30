@@ -146,5 +146,6 @@ class Settings(BaseSettings):
     # per label (8 ms with PNGs), so 1000 labels answer in roughly 5 to 8 seconds. Run uvicorn with
     # several --workers so scans are not slowed by a big job on the same process.
     code_job_max_quantity: int = Field(default=1000, ge=1, le=2000)
-    # Printed width and height of the QR itself, quiet zone not included (the HLD minimum is 20 mm).
-    label_qr_size_mm: float = Field(default=20.0, ge=20.0, le=100.0)
+    # Printed width and height of the QR itself, quiet zone not included (the HLD minimum is 20 mm). The default
+    # when a print request leaves qr_size_mm out; at most 60 mm, the most a request may ask for.
+    label_qr_size_mm: float = Field(default=20.0, ge=20.0, le=60.0)

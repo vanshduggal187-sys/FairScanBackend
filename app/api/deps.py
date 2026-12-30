@@ -21,6 +21,7 @@ from app.services import (
     CustomerUserService,
     DeviceService,
     HealthService,
+    PrintLayoutService,
     ScanActivityService,
     ScanService,
 )
@@ -48,6 +49,9 @@ class ServiceProvider:
 
     def code_jobs(self, request: Request) -> CodeJobService:
         return request.app.state.services.code_jobs
+
+    def print_layouts(self, request: Request) -> PrintLayoutService:
+        return request.app.state.services.print_layouts
 
     def companies(self, request: Request) -> CompanyService:
         return request.app.state.services.companies

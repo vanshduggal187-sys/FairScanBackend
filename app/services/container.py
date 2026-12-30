@@ -38,8 +38,10 @@ from app.services.customer_user_service import CustomerUserService
 from app.services.device_service import DeviceService
 from app.services.health_service import HealthService
 from app.services.label_pack import LabelPackBuilder
-from app.services.label_pdf import LabelPdfBuilder, SheetPlanner
+from app.services.label_layout import LabelLayoutPlanner
+from app.services.label_pdf import LabelPdfBuilder, SheetMarks, TestPageBuilder
 from app.services.page_cursor import PageCursor
+from app.services.print_layout_service import PrintLayoutService
 from app.services.rate_limiter import AuthLimits, ClientNetwork, RateLimiter, ScanLimits
 from app.services.scan_activity_service import ScanActivityService
 from app.services.scan_response_builder import ScanResponseBuilder
@@ -97,16 +99,24 @@ class ServiceContainer:
         self.scan_activity = ScanActivityService(
             ScanActivityRepository(db), cursor, timezone=settings.expiry_timezone
         )
-        renderer = QrLabelRenderer(qr_size_mm=settings.label_qr_size_mm)
+        renderer = QrLabelRenderer(qr_size_mm=settings.label_qr_size_mm)  # the default size; a request may choose
+        label_tokens = LabelTokenGenerator()
+        planner = LabelLayoutPlanner(renderer, label_tokens, verify_base_url=settings.verify_base_url)
+        marks = SheetMarks()
         self.code_jobs = CodeJobService(
             CodeJobRepository(db),
             cursor,
-            LabelTokenGenerator(),
+            label_tokens,
             token_hasher,
             renderer,
-            LabelPackBuilder(renderer, qr_size_mm=settings.label_qr_size_mm, timezone=settings.expiry_timezone),
-            LabelPdfBuilder(renderer, SheetPlanner(), timezone=settings.expiry_timezone),
+            LabelPackBuilder(renderer, timezone=settings.expiry_timezone),
+            LabelPdfBuilder(renderer, marks, timezone=settings.expiry_timezone),
+            planner,
             verify_base_url=settings.verify_base_url,
             max_quantity=settings.code_job_max_quantity,
             timezone=settings.expiry_timezone,
+        )
+        self.print_layouts = PrintLayoutService(
+            planner, TestPageBuilder(marks, timezone=settings.expiry_timezone),
+            max_quantity=settings.code_job_max_quantity,
         )

@@ -228,10 +228,47 @@ Needs `20261218090000_invalid_code_alerts.sql` and `20261219150000_group_label_a
 | `POST /admin/code-jobs/{job_id}/revoke` | `SUPER_ADMIN`, `OPERATIONS` | body `reason`; the job's unscanned labels become `REVOKED`, the job `CANCELLED` |
 
 Body of the three POSTs: `product_id`, `batch_id`, `quantity` (1 to `CODE_JOB_MAX_QUANTITY`, default 1000),
-optional `serial_prefix` (default `<brand_code>-<YYMM>-`). `/view` and `/download` also take `layout`: `A4`
-(default, as many labels as fit per sheet) or `ROLL` (one label per page, for label printers). The ZIP also
-takes `include_png`. `POST /admin/code-jobs` takes `layout` too when it answers with a PDF. Unknown fields are
-refused with 422 before any label is made. Every call makes a **new** set of labels, so to save what `/view` shows, save that PDF.
+optional `serial_prefix` (default `<brand_code>-<YYMM>-`), plus the print settings below. The ZIP takes
+`qr_size_mm` and `include_png` only; `POST /admin/code-jobs` takes every print setting when it answers with a PDF.
+Unknown fields are refused with 422 before any label is made. Every call makes a **new** set of labels, so to
+save what `/view` shows, save that PDF.
+
+### Print settings (paper, QR size, labels per page)
+
+| Endpoint (under `/api/v1`) | Who | Answer |
+|---|---|---|
+| `GET /admin/code-jobs/sheets` | `SUPER_ADMIN`, `OPERATIONS` | the sticker sheet presets, each with the largest QR it takes |
+| `POST /admin/code-jobs/layout` | `SUPER_ADMIN`, `OPERATIONS` | settings + `quantity`: per page, pages, the QR sizes the paper allows |
+| `POST /admin/code-jobs/test-page` | `SUPER_ADMIN`, `OPERATIONS` | 200, a one-page PDF showing where each label prints; nothing on it scans |
+
+These three make no labels and need no database (a few ms, never 503). The settings, shared by them and the PDF:
+
+| Field | Layout | Rule |
+|---|---|---|
+| `layout` | all | `A4` (default: plain paper cut by hand), `SHEET` (pre-cut stickers, one label each), `ROLL` (label printer) |
+| `qr_size_mm` | all | 20 to 60 in 0.5 steps, at most what the paper allows; default `LABEL_QR_SIZE_MM` |
+| `sheet` or `custom_sheet` | `SHEET` | a preset (`A4_24_63x34`, `A4_24_70x37`, `A4_21_63x38`), or the sheet's own measures: `page` (`A4`/`LETTER`), `columns`, `rows`, `label_width_mm`, `label_height_mm`, `left_mm`, `top_mm`, `pitch_x_mm`, `pitch_y_mm` |
+| `start_position` | `SHEET` | the first sticker to use (1 = top left), for a part-used sheet |
+| `per_page`, `cut_lines` | `A4` | fewer labels per page than fit; lines in the 4 mm gaps to cut along |
+| `roll_label` | `ROLL` | `width_mm`, `height_mm` of the roll's sticker; without it the page is the label itself |
+| `offset_x_mm`, `offset_y_mm` | all | -5 to 5: moves everything right/down for one printer (on `ROLL` only with `roll_label`) |
+
+- A field sent with a layout it does not apply to, a QR too big for the sticker, more per page than fit, a
+  custom sheet whose stickers overlap or run off the page, and a first sticker outside the sheet are all 422
+  `VALIDATION_ERROR` naming the field (`LabelLayoutPlanner`, `app/services/label_layout.py`), decided **before**
+  any label exists. The planner measures the QR from a real label link, so its numbers match the printed file.
+- Largest QR: 22.5 mm on the 24-sticker 63.5 x 33.9 mm sheet, 25 mm on 70 x 37 mm, 26 mm on 63.5 x 38.1 mm
+  (1.5 mm free inside each sticker edge; 1 mm on a roll). Plain A4 holds 48 at 20 mm, 24 at 30 mm, 12 at 40 mm.
+- The serial keeps its 1.8 mm size wherever there is room: on plain A4 and on a roll without `roll_label`, a
+  serial wider than the QR widens each label (fewer per page), as before. Without `serial_prefix` that width
+  depends on the brand code, so those two layouts read it first with the check-only call (one extra round trip
+  under 100 labels) and the layout is final before codes exist. `/layout` takes `serial_prefix` for the same
+  reason. Only on a real sticker, a serial too wide for it is printed smaller.
+- `LABEL_QR_SIZE_MM` is at most 60, like a request's `qr_size_mm`, and is checked against every paper.
+- On a sticker the QR and serial are centred, and there is no footer (the page edge may be stickers). Preset margins differ between brands: print the test page on plain
+  paper, hold it against a sticker sheet, and use `custom_sheet` or an offset when they differ.
+- If a print file cannot be made after its labels exist (never expected), the answer is 500
+  `PRINT_FILE_FAILED` naming the job to revoke; the cause goes to the server log only.
 
 - **What is in each QR:** only `<VERIFY_BASE_URL>/v/<token>`, a full https link. That is what makes the
   phone camera, Google Lens, scanner apps and 2D barcode scanners offer to open the verify page; 1D
@@ -248,7 +285,7 @@ refused with 422 before any label is made. Every call makes a **new** set of lab
   `IDEMPOTENCY_KEY_REUSED`, and the key of a job revoked since 409 `CODE_JOB_CANCELLED`: send a new key
   (needs `20261219151000_code_job_key_reuse.sql`).
 - **Print rules (built into the files):** error correction level M or higher, 4-module quiet zone, QR at
-  least `LABEL_QR_SIZE_MM` (default 20 mm). The serial is printed under the QR for support.
+  least 20 mm (the request's `qr_size_mm`, default `LABEL_QR_SIZE_MM`). The serial is printed under the QR for support.
 - **The PDF** (`app/core/pdf.py`, no library needed): vector QRs, the serial under each, the job reference as its
   title. Print at 100%. Its font has Western European letters only, so a Hindi product name is replaced by
   the SKU in the page footer.

@@ -6,8 +6,10 @@ RUN_DB_TESTS=1 pytest -m integration -s. Needs every migration to be applied.
 import csv
 import io
 import os
+import re
 import time
 import zipfile
+import zlib
 from datetime import datetime
 from typing import Any
 from uuid import uuid4
@@ -62,7 +64,7 @@ def test_generate_labels_then_scan_them() -> None:
         db = app.state.db  # type: ignore[attr-defined]
         issuer = AccessTokenIssuer(app.state.settings.jwt_secret_key.get_secret_value(),  # type: ignore[attr-defined]
                                    lifetime_seconds=60)
-        brand_code = f"LT{uuid4().hex[:6].upper()}"
+        brand_code = f"LABELTEST{uuid4().hex[:8].upper()}"  # long: its serials are wider than a 20 mm QR
 
         def auth(admin_id: Any, role: str = "OPERATIONS") -> dict[str, str]:
             token = issuer.issue(user_id=admin_id, user_type="platform_admin", session_id=uuid4(), role=role)
@@ -101,6 +103,20 @@ def test_generate_labels_then_scan_them() -> None:
             assert (info["first_serial"], info["last_serial"]) == (f"{brand_code}-{month}-0000000004",
                                                                    f"{brand_code}-{month}-0000000005")
             assert info["status"] == "COMPLETED" and info["codes_generated"] == 2 and info["sku"] == "LT-SKU-1"
+
+            # a PDF on plain A4 with the default prefix reads the brand code first (check-only call): its
+            # 33-character serials are wider than the 20 mm QR, so 4 labels fit across, not 6, before codes exist
+            too_many = client.post("/api/v1/admin/code-jobs/view", json=job | {"per_page": 40}, headers=auth(seed["ops_id"]))
+            assert too_many.status_code == 422, too_many.text
+            assert too_many.json()["error"]["fields"][0]["message"] == (
+                "At 20 mm with serials of 33 characters, an A4 page holds at most 32 labels.")
+            pdf = client.post("/api/v1/admin/code-jobs/view", json=job | {"per_page": 32}, headers=auth(seed["ops_id"]))
+            assert pdf.status_code == 201, pdf.text
+            stream = re.search(rb"stream\n(.*?)\nendstream", pdf.content, re.S).group(1)  # type: ignore[union-attr]
+            serials = re.findall(rb"BT /F1 ([\d.]+) Tf [^(]*\((" + brand_code.encode() + rb"-[^)]*)\) Tj",
+                                 zlib.decompress(stream))
+            assert [(size, text.decode()) for size, text in serials] == [
+                (b"1.8000", f"{brand_code}-{month}-{n:010d}") for n in (6, 7, 8)]  # full size, after job 2's
 
             # a serial imported without a job is skipped; 100 labels also run the check-only step first
             with db.acquire() as conn:
@@ -152,6 +168,6 @@ def test_generate_labels_then_scan_them() -> None:
                                      "WHERE b.brand_code = %s", (brand_code,)).fetchone()["n"]
                 audit = conn.execute("SELECT count(*) AS n FROM public.audit_logs WHERE action = 'code_job.create' "
                                      "AND actor_id = %s", (seed["ops_id"],)).fetchone()["n"]
-            assert codes == 106 and audit == 3  # refused requests wrote nothing (revokes are code_job.revoke)
+            assert codes == 109 and audit == 4  # refused requests wrote nothing (revokes are code_job.revoke)
 
         print(f"\nPOST /admin/code-jobs with 3 labels: {elapsed:.0f} ms")

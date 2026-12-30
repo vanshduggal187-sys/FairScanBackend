@@ -18,9 +18,10 @@ from app.core.security import AccessTokenIssuer, LabelTokenGenerator, TokenHashe
 from app.main import FairScanApplication
 from app.schemas.admin_auth import AdminPrincipal
 from app.schemas.code_jobs import CodeJobRequest
-from app.services import CodeJobService, PageCursor, RequestContext
+from app.services import CodeJobService, PageCursor, PrintLayoutService, RequestContext
+from app.services.label_layout import LabelLayoutPlanner
 from app.services.label_pack import LabelPackBuilder
-from app.services.label_pdf import LabelPdfBuilder, SheetPlanner
+from app.services.label_pdf import LabelPdfBuilder, SheetMarks, TestPageBuilder
 from auth_factory import AdminAuthFactory
 
 KEY = "unit-test-jwt-secret-key-0123456789"
@@ -47,6 +48,7 @@ class SvgRaster:
 class FakeCodeJobRepository:
     def __init__(self) -> None:
         self.result = "CREATED"
+        self.brand_code = "ACME"
         self.calls: list[dict[str, Any]] = []
         self.jobs: dict[UUID, dict[str, Any]] = {}
         self.keys: dict[tuple[UUID, str], dict[str, Any]] = {}
@@ -62,10 +64,10 @@ class FakeCodeJobRepository:
             return {"result": "KEY_REUSED" if not same else "ALREADY_CANCELLED" if cancelled else "ALREADY_CREATED"} | {
                 k: old[k] for k in ("job_id", "job_reference", "quantity")}
         if not p["token_hashes"]:  # check only
-            return {"result": "READY" if self.result == "CREATED" else self.result}
+            return {"result": "READY" if self.result == "CREATED" else self.result, "brand_code": self.brand_code}
         job_id = uuid4()
         row = {"result": self.result, "job_id": job_id, "job_reference": "JOB-261219-ABCD1234",
-               "serial_prefix": p["serial_prefix"] or "ACME-2612-", "serial_start_no": 41,
+               "serial_prefix": p["serial_prefix"] or f"{self.brand_code}-2612-", "serial_start_no": 41,
                "quantity": len(p["token_hashes"]), "created_at": datetime(2026, 12, 19, 9, 30, tzinfo=UTC),
                "brand_code": "ACME", "brand_name": "Acme <Foods> & Co", "sku": "SKU-1", "product_name": "Tea 250 g",
                "batch_number": "B-7", "expiry_date": date(2027, 12, 31)}
@@ -97,11 +99,14 @@ class Harness:
         self.repo = FakeCodeJobRepository()
         self.hasher = TokenHasher(PEPPER)
         renderer = QrLabelRenderer(qr_size_mm=20)
+        self.planner = LabelLayoutPlanner(renderer, LabelTokenGenerator(), verify_base_url=BASE)
         self.code_jobs = CodeJobService(
             self.repo, PageCursor(), LabelTokenGenerator(), self.hasher, renderer,  # type: ignore[arg-type]
-            LabelPackBuilder(renderer, qr_size_mm=20),
-            LabelPdfBuilder(renderer, SheetPlanner(), timezone="Asia/Kolkata"),
+            LabelPackBuilder(renderer),
+            LabelPdfBuilder(renderer, SheetMarks(), timezone="Asia/Kolkata"), self.planner,
             verify_base_url=BASE, max_quantity=max_quantity, timezone="Asia/Kolkata")
+        self.print_layouts = PrintLayoutService(self.planner, TestPageBuilder(SheetMarks(), timezone="Asia/Kolkata"),
+                                                max_quantity=max_quantity)
         self.tokens = AccessTokenIssuer(KEY, lifetime_seconds=900)
         self.admin_auth = AdminAuthFactory().build(KEY, tokens=self.tokens)
         app = FairScanApplication().build()
@@ -366,8 +371,9 @@ def test_service_builds_links_from_the_setting_without_a_double_slash() -> None:
     renderer = QrLabelRenderer(qr_size_mm=20)
     repo = FakeCodeJobRepository()
     service = CodeJobService(repo, PageCursor(), LabelTokenGenerator(), TokenHasher(PEPPER), renderer,  # type: ignore[arg-type]
-                             LabelPackBuilder(renderer, qr_size_mm=20),
-                             LabelPdfBuilder(renderer, SheetPlanner(), timezone="UTC"), verify_base_url=BASE + "/",
+                             LabelPackBuilder(renderer), LabelPdfBuilder(renderer, SheetMarks(), timezone="UTC"),
+                             LabelLayoutPlanner(renderer, LabelTokenGenerator(), verify_base_url=BASE + "/"),
+                             verify_base_url=BASE + "/",
                              max_quantity=5, timezone="UTC")
     pack = service.create(CodeJobRequest(product_id=uuid4(), batch_id=uuid4(), quantity=1),
                           AdminPrincipal(platform_admin_id=uuid4(), session_id=uuid4(), role="SUPER_ADMIN"),
